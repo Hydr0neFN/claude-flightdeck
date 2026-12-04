@@ -767,6 +767,9 @@ export const register: Register = (on, options) => {
       argumentHint: '[open|close|reset|layout auto|compact|wide|mini]',
     })
     await migrate($)
+    // The permission mode as the session starts; the engine 'mode' hook below follows each change.
+    const startMode = await $.state.get({ plugin: 'engine', key: 'mode' }).catch(() => null)
+    await noteMode($, typeof startMode?.value === 'string' ? startMode.value : undefined)
     // A host without usage (headless, an SDK host, a session not yet bound) just starts without it.
     const u = await $.session.usage().catch(() => null)
     // A resumed session has a fill to draw already: its compaction window is read now, not at its first
@@ -924,9 +927,13 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('classic.UserPromptSubmit', async ($, e, next) => {
-    await noteMode($, e.permission_mode)
-    return next(e)
+  // The permission mode comes from the engine's own value, on each change (Shift+Tab, /plan, a tool that
+  // sets it). Do not use classic.UserPromptSubmit for it: a plugin in a higher tier (cc-plugin-sec-default)
+  // can send that event past the user tier with next.to, so a user-tier hook on it does not always run.
+  on('state.set', { plugin: 'engine', key: 'mode' }, async ($, e, next) => {
+    const done = await next(e)
+    await noteMode($, typeof e.value === 'string' ? e.value : undefined)
+    return done
   })
 
   on('agent.offer', async ($, e, next) => {
