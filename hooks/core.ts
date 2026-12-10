@@ -264,8 +264,15 @@ export const shorten = (s: string, n: number) => {
   return n <= 0 ? '' : one.length > n ? `${one.slice(0, Math.max(0, n - 1)).trimEnd()}…` : one
 }
 
-/** Hard cap on a task label (id and subject together, in cells) everywhere it shows: header, plan rows, next line, work box. */
+/** Hard cap on a task label (id and subject together, in cells) in a work box title. */
 export const TASK_LABEL_MAX = 20
+
+/**
+ * A task with its whole subject: `a7 PC harness retest: d7 queued`. For the lines that truncate to their own width (the
+ * header, the plan rows, the next line), so a wide pane or band shows the whole title (a fixed 20-cell cap left most of a
+ * wide band empty).
+ */
+export const taskText = (t: { id: string; subject?: string }) => (t.subject ? `${t.id} ${t.subject}` : t.id)
 
 /** A task as every pane line writes it: `t4 FLUX 3 Klein (+…`. */
 export const taskLabel = (t: { id: string; subject?: string }) =>

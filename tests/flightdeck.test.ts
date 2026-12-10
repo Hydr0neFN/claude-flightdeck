@@ -139,6 +139,7 @@ import {
   buildWork,
   compactMark,
   taskLabel,
+  taskText,
   cardForTaskStop,
   checkpointOfAnswer,
   checkpointPath,
@@ -3293,6 +3294,9 @@ test('the tree hangs work under its sub-main headers, running before waiting bef
   expect(buildWork({ ...wi, tasks: long }).boxes[0]?.title).toBe('sub-main · t4 FLUX 3 Klein (+…')
   expect(taskLabel(long.at(-1)!)).toBe('t4 FLUX 3 Klein (+…')
   expect(taskLabel({ id: 't9', subject: 'x'.repeat(80) }).length).toBeLessThanOrEqual(20)
+  // header, plan rows and the next line get the whole title and truncate to their own width
+  expect(taskText({ id: 'a7', subject: 'PC harness retest and d7-d9 runs: d7 queued' })).toBe('a7 PC harness retest and d7-d9 runs: d7 queued')
+  expect(taskText({ id: 't1' })).toBe('t1')
   expect(compactMark({ compactions: 2, isCompactEstimate: true })).toBe('cmp×~2')
   expect(isWorkEmpty(tree)).toBe(false)
   expect(isWorkEmpty(buildWork({ jobs: [], issued: [], cards: [], tasks: [], run: null, now }))).toBe(true)
@@ -4421,6 +4425,48 @@ test('inline mini header shows the doing task id and the plan row shows plan 1/4
       for (const s of spillsOf(drawn, cols)) failures.push(`${surface} ${cols}: ${s}`)
       for (const f of desktopFaults(drawn, [])) failures.push(`${surface} ${cols}: ${f}`)
       await checkUi.unmount()
+    }
+  }
+  expect(failures).toEqual([])
+})
+
+test('long task titles: a wide band and pane show the whole title; every width still fits', async ($, on) => {
+  const clock = engine(on)
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('ui.open', () => ({ value: { isPlaced: true as const } }))
+  on('session.id', () => ({ value: 'sess-1' }))
+  const tasks = [
+    { id: 'a5', status: 'done', subject: 'Basalt NVIDIA speculative-decoding comparison: answered' },
+    { id: 'a7', status: 'doing', subject: 'PC harness retest and d7-d9 runs: d7, d9, d8 queued' },
+    { id: 'a6', status: 'todo', subject: 'GitHub tweak-config showcase repo: numbers pending' },
+  ]
+  on('process.run', (_$, e) => {
+    if (e.argv[2] === MESH_PY) return { value: { exitCode: 0, stdout: JSON.stringify(tasks), stderr: '' } } as never
+    if (e.argv[2] === JOBS_PY) return { value: { exitCode: 0, stdout: '[]', stderr: '' } } as never
+    return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+  })
+  await clock.advance(JOBS_NOW)
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  const band = await $.ui.mount({ ...pane(130), props: { ...pane(130).props, placement: 'inline' as const }, surface: 'terminal' })
+  expect(await band.find({ text: /◐ a7 PC harness retest and d7-d9 runs: d7, d9, d8 queued/ })).toBeDefined()
+  expect(await band.find({ text: /next a6 GitHub tweak-config showcase repo: numbers pending/ })).toBeDefined()
+  await band.unmount()
+  const wide = await $.ui.mount({ ...pane(90), surface: 'terminal' })
+  expect(await wide.find({ text: /a5 Basalt NVIDIA speculative-decoding comparison/ })).toBeDefined()
+  await wide.unmount()
+
+  const failures: string[] = []
+  for (const surface of ['terminal', 'desktop'] as const) {
+    for (const cols of [24, 40, 60, 80, 130]) {
+      for (const placement of ['inline', 'pane'] as const) {
+        const ui = await $.ui.mount({ ...pane(cols), props: { ...pane(cols).props, ...(placement === 'inline' ? { placement } : {}) }, surface })
+        const drawn = await ui.drawn()
+        if (placement === 'inline' && heightOf(drawn) > 8) failures.push(`${surface} ${cols} ${placement}: height ${heightOf(drawn)}`)
+        for (const s of spillsOf(drawn, cols)) failures.push(`${surface} ${cols} ${placement}: ${s}`)
+        for (const f of desktopFaults(drawn, [])) failures.push(`${surface} ${cols} ${placement}: ${f}`)
+        await ui.unmount()
+      }
     }
   }
   expect(failures).toEqual([])

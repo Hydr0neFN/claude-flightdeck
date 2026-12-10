@@ -81,7 +81,7 @@ import {
   afterResponse,
   claimCompactRead,
   compactMark,
-  taskLabel,
+  taskText,
   contextFill,
   faultKey,
   forgetCompactRead,
@@ -1597,7 +1597,7 @@ export const register: Register = (on, options) => {
               <Box width={inner} columnGap={1} overflow="hidden">
                 <Text color={toneOfStatus(task.status)}>{planGlyph(task.status)}</Text>
                 <Box flexShrink={1}>
-                  <Text wrap="truncate">{taskLabel(task)}</Text>
+                  <Text wrap="truncate">{taskText(task)}</Text>
                 </Box>
                 <Box flexGrow={1} />
                 {isDoing ? <Box flexShrink={0}>{clock(`plan-${task.id}`, t.startedAt, null, C.dim, true)}</Box> : null}
@@ -2667,7 +2667,7 @@ export const register: Register = (on, options) => {
               <Text color={C.dim} bold>·</Text>
               {doingTask ? (
                 <Text color={toneOfStatus(doingTask.status)} bold wrap="truncate">
-                  {`${planGlyph(doingTask.status)} ${taskLabel(doingTask)}`}
+                  {`${planGlyph(doingTask.status)} ${taskText(doingTask)}`}
                 </Text>
               ) : (
                 <Text bold wrap="truncate">{m.isRunning ? 'working' : 'idle'}</Text>
@@ -2690,7 +2690,7 @@ export const register: Register = (on, options) => {
                       ? [{ spans: planStripTasks.map(task => ({ text: planGlyph(task.status), color: toneOfStatus(task.status) })) }]
                       : []),
                     nextTask
-                      ? { fill: true, spans: [{ text: `next ${taskLabel(nextTask)}`, dim: true }] }
+                      ? { fill: true, spans: [{ text: `next ${taskText(nextTask)}`, dim: true }] }
                       : null,
                   ],
                   W,
@@ -2756,7 +2756,7 @@ export const register: Register = (on, options) => {
             <Text color={C.dim} bold>·</Text>
             {doingTask ? (
               <Text color={toneOfStatus(doingTask.status)} bold wrap="truncate">
-                {`${planGlyph(doingTask.status)} ${taskLabel(doingTask)}`}
+                {`${planGlyph(doingTask.status)} ${taskText(doingTask)}`}
               </Text>
             ) : (
               <Text bold wrap="truncate">{m.isRunning ? 'working' : 'idle'}</Text>
