@@ -281,8 +281,8 @@ export const taskLabel = (t: { id: string; subject?: string }) =>
 // ---------------------------------------------------------------- delegated workers
 
 /**
- * A job runner's backend label as a short model name for a narrow card: `agy:gemini-4-hydrogen-high` →
- * `Hydrogen`, `agy:claude-sonnet-5-5-high` → `Sonnet 5.5`, `azure:gpt-6.1-sol` → `GPT 6.1`,
+ * A job runner's backend label as a short model name for a narrow card: `agy:gemini-helium-high` →
+ * `Helium`, `agy:claude-sonnet-5-5-high` → `Sonnet 5.5`, `azure:gpt-6.1-sol` → `GPT 6.1`,
  * `paid-flash` → `DS Flash`, `opencode:opencode/qwen3-coder-free` → `qwen3-coder`. '' for ''.
  */
 export const shortWorker = (backend: string): string => {
@@ -292,8 +292,8 @@ export const shortWorker = (backend: string): string => {
   const id = (model.split('/').pop() ?? model).toLowerCase()
   if (id === 'paid-flash' || /deepseek/.test(id)) return 'DS Flash'
   if (/claude-/.test(id)) return prettyModel(id)
-  // A Gemini with a codename goes by it (`gemini-4-hydrogen-high` → `Hydrogen`, `gemini-4-argon-high` → `Argon`).
-  const code = /^gemini-[\d.]+-([a-z]+)(?:-(?:low|medium|high|xhigh|max))?$/.exec(id)
+  // A Gemini with a codename goes by it (`gemini-helium-high` → `Helium`, `gemini-4-argon-high` → `Argon`).
+  const code = /^gemini-(?:[\d.]+-)?([a-z]+)(?:-(?:low|medium|high|xhigh|max))?$/.exec(id)
   if (code?.[1] && !/^(pro|flash|lite|low|medium|high|xhigh|max)$/.test(code[1])) return code[1].charAt(0).toUpperCase() + code[1].slice(1)
   const gem = /^gemini-(\d+(?:\.\d+)?)/.exec(id)
   if (gem?.[1]) return `Gemini ${gem[1]}`
@@ -307,8 +307,8 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 const EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)$/
 
 /**
- * A worker as a job line says it, naming the effort too: `agy:gemini-4-hydrogen-xhigh` →
- * `Hydrogen xhigh`, `agy:claude-sonnet-5-5-high` → `agy Sonnet high`, `azure:gpt-6.1-sol` → `sol`.
+ * A worker as a job line says it, naming the effort too: `agy:gemini-helium-xhigh` →
+ * `Helium xhigh`, `agy:claude-sonnet-5-5-high` → `agy Sonnet high`, `azure:gpt-6.1-sol` → `sol`.
  * Anything else is `shortWorker`'s name.
  */
 export const workerDisplay = (backend: string): string => {
@@ -320,7 +320,7 @@ export const workerDisplay = (backend: string): string => {
   const id = (model.split('/').pop() ?? model).toLowerCase()
   const effort = EFFORT_SUFFIX.exec(id)?.[1] ?? ''
   if (prov === 'agy') {
-    const gem = /^gemini-[\d.]+-([a-z]+)(?:-(?:low|medium|high|xhigh|max))?$/.exec(id)
+    const gem = /^gemini-(?:[\d.]+-)?([a-z]+)(?:-(?:low|medium|high|xhigh|max))?$/.exec(id)
     if (gem?.[1] && !/^(pro|flash|lite|low|medium|high|xhigh|max)$/.test(gem[1])) return `${cap(gem[1])}${effort ? ` ${effort}` : ''}`
     const fam = /^claude-([a-z]+)-/.exec(id)?.[1]
     if (fam) return `agy ${cap(fam)}${effort ? ` ${effort}` : ''}`
@@ -434,7 +434,7 @@ export const AGY_SHOW_MS = 10 * 60_000
 export type JobLeaf = {
   id: string
   name: string
-  /** The worker's display name (`Hydrogen xhigh`, `agy Sonnet high`), '' when unknown. */
+  /** The worker's display name (`Helium xhigh`, `agy Sonnet high`), '' when unknown. */
   worker: string
   glyph: string
   /** `now · work`, for a running leaf only. */

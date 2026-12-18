@@ -184,8 +184,8 @@ test("the probe prefers a finished job's kept backend over its last attempt", ()
 })
 
 test('a job runner backend reads as a short model name', () => {
-  expect(shortWorker('agy:gemini-4-hydrogen-high')).toBe('Hydrogen')
-  expect(shortWorker('agy:gemini-4-hydrogen-xhigh')).toBe('Hydrogen')
+  expect(shortWorker('agy:gemini-helium-high')).toBe('Helium')
+  expect(shortWorker('agy:gemini-helium-xhigh')).toBe('Helium')
   expect(shortWorker('agy:gemini-4-argon-high')).toBe('Argon')
   expect(shortWorker('gemini-3.5-pro')).toBe('Gemini 3.5')
   expect(shortWorker('agy:claude-sonnet-5-5-high')).toBe('Sonnet 5.5')
@@ -214,7 +214,7 @@ test("a job's cost follows its worker: free on a quota, CNY converted, USD as gi
   let c = normalizeCard({ id: 'a', type: 'farmer', spawnedAt: 10 })
   c = noteJob(c, 'backend: paid-flash\nds: cost_cny_est=1.0 (x)\njobdir: /j')
   expect(fmtWorkerCost(c.workerCost)).toBe('$0.14')
-  const free = noteJob(normalizeCard({ id: 'b', spawnedAt: 10 }), 'backend: agy:gemini-4-hydrogen-high\nds: cost_cny_est=0 (agy)')
+  const free = noteJob(normalizeCard({ id: 'b', spawnedAt: 10 }), 'backend: agy:gemini-helium-high\nds: cost_cny_est=0 (agy)')
   expect(fmtWorkerCost(free.workerCost)).toBe('free')
   expect(Math.round(jobsCost([c, free], 5)! * 100)).toBe(14)
   expect(jobsCost([c, free], 20)).toBeNull()
@@ -2832,7 +2832,7 @@ test('job rows parse live, stale, partial and missing handoff; a bad probe is no
     status: 'running',
     ts: 10,
     pid: 42,
-    trying: 'agy:gemini-4-hydrogen-xhigh',
+    trying: 'agy:gemini-helium-xhigh',
     stageLines: ['copied 2 files', 'trying: agy:a', 'trying: agy:b'],
     hasTrying: true,
     tree: '/t',
@@ -2912,7 +2912,7 @@ test('agy blobs parse into tool, path and command; the live rows say now, work a
   const longCommand = `{"CommandLine":"${'a'.repeat(80)}"}`
   expect(agyLive([{ type: 132, runs: ['call_4', 'run_command', longCommand] }], tree).now.length).toBe('run '.length + 40)
   expect(agyLive([], tree)).toEqual({ now: '', work: '', think: '' })
-  expect(agyModel([{ type: 132, runs: ['"model":"gemini-4-hydrogen-xhigh"'] }])).toBe('gemini-4-hydrogen-xhigh')
+  expect(agyModel([{ type: 132, runs: ['"model":"gemini-helium-xhigh"'] }])).toBe('gemini-helium-xhigh')
   expect(agyModel([])).toBe('')
   expect(repoPath('C:\\w\\tree\\src\\a.ts', 'C:/w/tree')).toBe('src/a.ts')
   expect(repoPath('/other/src/a.ts', '/other/tree')).toBe('other/src/a.ts')
@@ -2952,8 +2952,8 @@ test('the agy db is matched by tree path, both separators, and a locked or missi
 })
 
 test('a job line names the worker with its effort, as the owner says it', () => {
-  expect(workerDisplay('agy:gemini-4-hydrogen-xhigh')).toBe('Hydrogen xhigh')
-  expect(workerDisplay('agy:gemini-4-hydrogen-high')).toBe('Hydrogen high')
+  expect(workerDisplay('agy:gemini-helium-xhigh')).toBe('Helium xhigh')
+  expect(workerDisplay('agy:gemini-helium-high')).toBe('Helium high')
   expect(workerDisplay('agy:claude-sonnet-5-5-high')).toBe('agy Sonnet high')
   expect(workerDisplay('azure:gpt-6.1-sol')).toBe('sol')
   expect(workerDisplay('paid-flash')).toBe('DS Flash')
@@ -3065,10 +3065,10 @@ test('an agy-job leaf keeps its real-repo mark, its worker and the verify-pendin
   expect(jobLeaves([], ended, 10_000)[0]?.worker).toBe('sol')
   // Before any handoff, the db's model id names it: `--model` was only a family.
   const modeled = parseAgyLive(
-    JSON.stringify([{ callId: 'c9', name: 'm', steps: [{ type: 132, runs: ['"model":"gemini-4-hydrogen-xhigh"'] }], stepsTotal: 1, dbs: [] }]),
+    JSON.stringify([{ callId: 'c9', name: 'm', steps: [{ type: 132, runs: ['"model":"gemini-helium-xhigh"'] }], stepsTotal: 1, dbs: [] }]),
   ) ?? []
   const named = applyAgyLive(normalizeIssued([{ callId: 'c9', kind: 'agy', name: 'm', at: 1 }]), modeled)
-  expect(jobLeaves([], named, 10_000)[0]?.worker).toBe('Hydrogen xhigh')
+  expect(jobLeaves([], named, 10_000)[0]?.worker).toBe('Helium xhigh')
 })
 
 test('a receipt counts the jobs and panel runs started inside its turn window', () => {
@@ -3089,7 +3089,7 @@ test('a receipt row carries the job, its worker, tokens and cost; a running one 
   const done = {
     id: 'j',
     name: 'ring-panel',
-    worker: 'Hydrogen xhigh',
+    worker: 'Helium xhigh',
     glyph: '●',
     status: 'done',
     startedAt: 0,
@@ -3098,10 +3098,10 @@ test('a receipt row carries the job, its worker, tokens and cost; a running one 
     tokens: { in: 12_000, cache: 3_000, out: 4_500, think: 800 },
     cost: 0,
   }
-  expect(receiptJobRow(done, 1_000_000)).toBe('● ring-panel  ▸ Hydrogen xhigh  4m06s  12k→5k  free')
+  expect(receiptJobRow(done, 1_000_000)).toBe('● ring-panel  ▸ Helium xhigh  4m06s  12k→5k  free')
   const running = { ...done, glyph: '◐', isLive: true, endedAt: null, tokens: null, cost: null, startedAt: 935_000 }
-  expect(receiptJobRow(running, 1_000_000)).toBe('◐ ring-panel  ▸ Hydrogen xhigh  1m05s')
-  expect(receiptJobRow({ ...done, cost: 0.042, tokens: null }, 1_000_000)).toBe('● ring-panel  ▸ Hydrogen xhigh  4m06s  $0.04')
+  expect(receiptJobRow(running, 1_000_000)).toBe('◐ ring-panel  ▸ Helium xhigh  1m05s')
+  expect(receiptJobRow({ ...done, cost: 0.042, tokens: null }, 1_000_000)).toBe('● ring-panel  ▸ Helium xhigh  4m06s  $0.04')
   const consult = makeRun({ kind: 'debate', round: 2, rounds: 3, startedAt: 0, endedAt: 72_000 })
   expect(receiptPanelRow(consult as never, 100_000)).toBe('◎ panel debate R2  1/5 answered · 1 failed · 1m12s')
   const base = { ...DEFAULT_TURN, durationMs: 15_000, agents: 0, jobs: 0, panels: 0, costDelta: null, reason: 'answer', since: 0 }
@@ -3242,8 +3242,8 @@ const workTreeInput = (now: number) => {
       status: 'running',
       ts: (now - 960_000) / 1000,
       pid: 42,
-      trying: 'agy:gemini-4-hydrogen-xhigh',
-      stageLines: ['copied 2 files', 'trying: agy:gemini-4-hydrogen-xhigh', 'trying: agy:gemini-4-hydrogen-high'],
+      trying: 'agy:gemini-helium-xhigh',
+      stageLines: ['copied 2 files', 'trying: agy:gemini-helium-xhigh', 'trying: agy:gemini-helium-high'],
       hasTrying: true,
       tree: '/x',
       steps: [
@@ -3393,8 +3393,8 @@ const jobPayload = (now: number) =>
       ts: (now - 120_000) / 1000,
       pid: 42,
       tree: '/x',
-      trying: 'agy:gemini-4-hydrogen-xhigh',
-      stageLines: ['copied 4 files', 'trying: agy:gemini-4-hydrogen-xhigh'],
+      trying: 'agy:gemini-helium-xhigh',
+      stageLines: ['copied 4 files', 'trying: agy:gemini-helium-xhigh'],
       hasTrying: true,
       stepsTotal: 83,
       steps: [{ type: 132, runs: ['call_1', 'edit_file', '{"Path":"/x/hooks/register.tsx"}'] }],
@@ -3431,8 +3431,8 @@ const workSession = async ($: Parameters<TestBody>[0], on: On) => {
       ts: (now - 960_000) / 1000,
       pid: 42,
       tree: '/x',
-      trying: 'agy:gemini-4-hydrogen-xhigh',
-      stageLines: ['copied 4 files', 'trying: agy:gemini-4-hydrogen-xhigh'],
+      trying: 'agy:gemini-helium-xhigh',
+      stageLines: ['copied 4 files', 'trying: agy:gemini-helium-xhigh'],
       hasTrying: true,
       stepsTotal: 83,
       steps: [
@@ -3485,7 +3485,7 @@ test('the work tree renders the example: a sub-main header with its tree, a farm
   expect(await ui.find({ text: /running 3 · waiting 3/ })).toBeDefined()
   expect(await ui.find({ text: /sub-main · t4 receipt/ })).toBeDefined()
   expect(await ui.find({ text: /farmer ring-panel/ })).toBeDefined()
-  expect(await ui.find({ text: /▸ Hydrogen xhigh/ })).toBeDefined()
+  expect(await ui.find({ text: /▸ Helium xhigh/ })).toBeDefined()
   expect(await ui.find({ text: /^builder$/ })).toBeDefined()
   expect(await ui.find({ text: /3 steps left: receipt rows · tests · docs/ })).toBeDefined()
   expect(await ui.find({ text: /● done  ◑ partial  ✗ failed  ◐ running  ○ to do  ◎ panel/ })).toBeUndefined()
@@ -3618,7 +3618,7 @@ test('the receipt lists the turn jobs and panel run, four job rows then +N more,
         status: i === 0 ? 'running' : 'done',
         ts: (startedAt + 60_000) / 1000,
         endedAt: i === 0 ? null : startedAt + 120_000,
-        ...(i === 0 ? {} : { handoff: { backend: 'agy:gemini-4-hydrogen-high', ds: 'wall=60s cost_cny_est=0 tokens=in=1000 cache=0 out=2000 think=0' } }),
+        ...(i === 0 ? {} : { handoff: { backend: 'agy:gemini-helium-high', ds: 'wall=60s cost_cny_est=0 tokens=in=1000 cache=0 out=2000 think=0' } }),
       }))
       return { value: { exitCode: 0, stdout: JSON.stringify(jobs), stderr: '' } } as never
     }
@@ -3637,7 +3637,7 @@ test('the receipt lists the turn jobs and panel run, four job rows then +N more,
   // The running job keeps its clock and shows no tokens; the ended ones carry the handoff's.
   expect(await ui.find({ key: 'receipt-clock-job:j0' })).toBeDefined()
   expect(await ui.find({ text: /job-1/ })).toBeDefined()
-  expect(await ui.find({ text: /▸ Hydrogen high/ })).toBeDefined()
+  expect(await ui.find({ text: /▸ Helium high/ })).toBeDefined()
   expect(await ui.find({ text: /1k→2k/ })).toBeDefined()
   expect(await ui.find({ text: /^free$/ })).toBeDefined()
   expect(await ui.find({ text: /^\+1 more$/ })).toBeDefined()

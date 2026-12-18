@@ -104,7 +104,7 @@ export type AgentCard = {
   lastStop: string | null
   tools: ToolNote[]
   answer: string
-  /** The model doing the agent's work for it, as a job runner names it (`agy:gemini-4-hydrogen-high`); '' when it does the work itself. */
+  /** The model doing the agent's work for it, as a job runner names it (`agy:gemini-helium-high`); '' when it does the work itself. */
   worker: string
   /** The job directory whose `trying` / `state.json` names that model while the job runs; '' when none was seen. */
   jobdir: string

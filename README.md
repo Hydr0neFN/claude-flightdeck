@@ -229,11 +229,11 @@ The `work` panel shows only live work, waiting work and work that ended under a 
 ```
 ╭ running 3 · waiting 3 ───────────────────────────────────╮
 │ ◐ sub-main · t4 tests                              8m11s │
-│ ├ ◐ farmer fd-tidy ▸ Hydrogen xhigh                6m02s │
+│ ├ ◐ farmer fd-tidy ▸ Helium xhigh                6m02s │
 │ ├ ◐ helper grep refs                               1m40s │
 │ └ ○ 3 steps left: snapshots · docs · review              │
 │ ◎ consult · 7 engines · 4/7                        2m18s │
-│ ✓ farmer-smoke ▸ Hydrogen high              done 30s ago │
+│ ✓ farmer-smoke ▸ Helium high              done 30s ago │
 ╰──────────────────────────────────────────────────────────╯
 ```
 
@@ -266,7 +266,7 @@ Claude subagents (`sub-main`, `builder`, `builder-lite`) already write a checkpo
 A farmer job (`ds-job.py run`, `agy-job.py run`) is not a Claude subagent, so the agent cards never saw it. Flightdeck reads `jobsDir` (default `~/.claude/state/ds-jobs`) with a local python probe every 3 s while a job is live and every 20 s otherwise: live jobs, and jobs that ended in the last 30 minutes, newest first, at most 8. A live job whose recorded pid is gone is marked `⊘`. Each job is a line in the [work tree](#work-tree):
 
 ```
-◐ farmer ring-panel ▸ Hydrogen xhigh           2m04s
+◐ farmer ring-panel ▸ Helium xhigh           2m04s
 ✓ farmer receipt ▸ sol free              done 45s ago
 ◐ farmer ◇verify ▸ agy Sonnet high     41s  verify pending
 ```
