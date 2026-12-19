@@ -1042,6 +1042,24 @@ test('a new session shows its model and an estimated context before its first pr
   await real.unmount()
 })
 
+test('a refused session swap leaves the pane and the polls as they were', async ($, on) => {
+  mock.clock(on)
+  on('ui.status', () => ({ value: undefined }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.measure', (_$, e) => ({ changed: e.changed }))
+  on('command.register', () => ({ value: { command: 'flightdeck' } }))
+  on('ui.open', () => ({ value: { isPlaced: true as const } }))
+  on('session.model', () => ({ value: 'claude-opus-5-5[1m]' }))
+  // The kit cannot bind a conversation, so the swap is refused beneath the plugin; core alone answers `{ id }`.
+  on('session.load', () => ({ skip: 'test' }))
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await $.session.measure({ context: { window: 1_000_000, tokens: 100_000, percent: 10 }, rateLimits: [], changed: ['context'] })
+  expect(await $.session.load({ messages: [] })).toEqual({ skip: 'test' })
+  const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
+  expect(await ui.find({ text: /OPUS 5\.5/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('a compaction-window read that fails is asked again at the next measurement', async ($, on) => {
   mock.clock(on)
   on('ui.status', () => ({ value: undefined }))

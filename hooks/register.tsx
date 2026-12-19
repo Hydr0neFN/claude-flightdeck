@@ -895,6 +895,26 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // A /resume, /clear, /branch or /rewind swaps the conversation under the same process, with no session.start.
+  // Once the new one is bound, the pane is filled for it at once, as at a start, instead of at the next prompt:
+  // the host's fill (or the local estimate), the model, effort and mode, then every poll for the new session id.
+  on('session.load', async ($, e, next) => {
+    const done = await next(e)
+    if (!done.id) return done
+    const u = await $.session.usage().catch(() => null)
+    const window = u && u.context.tokens !== undefined && u.context.window > 0 ? u.context.window : 0
+    if (u) await noteUsage($, u, window)
+    if (window > 0) await readCompactWindow($, window)
+    await seedResumed($, u)
+    await refreshStatus($, cfg)
+    if (cfg.feedCommand.length > 0) void pollFeed($, cfg.feedCommand, feedLock)
+    if (cfg.panels.includes('consult')) void pollConsult($, cfg.consultDir, consultLock)
+    if (cfg.panels.includes('agents') || cfg.panels.includes('receipt') || cfg.panels.includes('work')) void pollJobs($, cfg.jobsDir, jobsLock)
+    if (cfg.panels.includes('work') || cfg.panels.includes('main')) void pollMesh($, meshLock)
+    if (cfg.panels.includes('work') || cfg.panels.includes('agents')) void pollCheckpoints($, checkLock)
+    return done
+  })
+
   on('command.run', { command: 'flightdeck' }, async ($, e) => {
     const [verb = 'open', arg = ''] = e.args.trim().split(/\s+/)
     if (verb === 'close') {
