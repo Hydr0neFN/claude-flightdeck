@@ -2914,6 +2914,9 @@ test('agy blobs parse into tool, path and command; the live rows say now, work a
   expect(agyLive([], tree)).toEqual({ now: '', work: '', think: '' })
   expect(agyModel([{ type: 132, runs: ['"model":"gemini-helium-xhigh"'] }])).toBe('gemini-helium-xhigh')
   expect(agyModel([])).toBe('')
+  // File text in a blob names models like these; only real ids count.
+  expect(agyModel([{ type: 132, runs: ['"model": "none"', '"model":"opus"', '"model": "gemini-helium-high"', '"model": "none"'] }])).toBe('gemini-helium-high')
+  expect(agyModel([{ type: 132, runs: ['"model": "none"', '"model":"opus"'] }])).toBe('')
   expect(repoPath('C:\\w\\tree\\src\\a.ts', 'C:/w/tree')).toBe('src/a.ts')
   expect(repoPath('/other/src/a.ts', '/other/tree')).toBe('other/src/a.ts')
 })
@@ -3069,6 +3072,15 @@ test('an agy-job leaf keeps its real-repo mark, its worker and the verify-pendin
   ) ?? []
   const named = applyAgyLive(normalizeIssued([{ callId: 'c9', kind: 'agy', name: 'm', at: 1 }]), modeled)
   expect(jobLeaves([], named, 10_000)[0]?.worker).toBe('Helium xhigh')
+  // The job dir's heartbeat model comes first; a blob's junk model text never shows, and the last known model stays between steps.
+  const beat = (model: string, steps: unknown[] = []) =>
+    parseAgyLive(JSON.stringify([{ callId: 'c8', name: 'h', steps, stepsTotal: steps.length, dbs: [], model }])) ?? []
+  const junk = [{ type: 132, runs: ['"model": "none"'] }]
+  let beating = applyAgyLive(normalizeIssued([{ callId: 'c8', kind: 'agy', name: 'h', at: 1 }]), beat('', junk))
+  expect(jobLeaves([], beating, 10_000)[0]?.worker).toBe('agy')
+  beating = applyAgyLive(beating, beat('gemini-helium-medium', [{ type: 132, runs: ['"model":"gemini-helium-xhigh"'] }]))
+  expect(jobLeaves([], beating, 10_000)[0]?.worker).toBe('Helium medium')
+  expect(jobLeaves([], applyAgyLive(beating, beat('', junk)), 10_000)[0]?.worker).toBe('Helium medium')
 })
 
 test('a receipt counts the jobs and panel runs started inside its turn window', () => {

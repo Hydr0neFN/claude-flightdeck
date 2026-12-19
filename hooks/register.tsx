@@ -581,7 +581,7 @@ async function pollJobs($: EngineInterface, root: string, lock: JobsLock) {
     }
     if (agy.length > 0) {
       let agyOut = ''
-      const calls = agy.map(i => ({ callId: i.callId, name: i.name, repo: i.repo, since: i.at, handoff: i.handoff }))
+      const calls = agy.map(i => ({ callId: i.callId, name: i.name, repo: i.repo, since: i.at, handoff: i.handoff, jobid: i.jobid }))
       for (const py of lock.python.length > 0 ? [lock.python] : PYTHON_CANDIDATES) {
         const res = await $.process.run(agyProbe(py, calls, lock.dbCache), { timeoutMs: JOBS_TIMEOUT_MS }).catch(() => null)
         if (res && res.exitCode === 0) {

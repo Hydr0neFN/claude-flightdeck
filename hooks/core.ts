@@ -1741,6 +1741,32 @@ except Exception:
 
 ` + JOB_READERS_PY + String.raw`
 
+def heartbeat_model(name, since, jobid):
+ # live-job.py rewrites <jobs root>/<jobid>/heartbeat.json every few seconds; its model is the step now running.
+ root = os.path.expanduser(os.environ.get("AGY_JOB_DIR", "").strip() or "~/.cache/agy-jobs")
+ best = ""
+ best_started = -1.0
+ try:
+  dirs = [jobid] if jobid else os.listdir(root)
+ except Exception:
+  return ""
+ for n in dirs:
+  hp = os.path.join(root, n, "heartbeat.json")
+  try:
+   if not jobid and os.stat(hp).st_mtime < since:
+    continue
+   with open(hp, "r", encoding="utf-8", errors="replace") as fh:
+    hb = json.load(fh)
+   started = float(hb.get("started") or 0)
+  except Exception:
+   continue
+  if not isinstance(hb, dict) or not jobid and (hb.get("job") != name or started < since - 5):
+   continue
+  if started >= best_started:
+   best_started = started
+   best = str(hb.get("model") or "")
+ return best
+
 def main():
  out = []
  for c in calls if isinstance(calls, list) else []:
@@ -1753,7 +1779,7 @@ def main():
    since = float(c.get("since") or 0) / 1000.0
   except Exception:
    since = 0.0
-  rec = {"callId": cid, "name": name, "steps": [], "stepsTotal": 0, "handoff": "", "verifyPending": False}
+  rec = {"callId": cid, "name": name, "steps": [], "stepsTotal": 0, "handoff": "", "verifyPending": False, "model": heartbeat_model(name, since, str(c.get("jobid") or ""))}
   cands = db_candidates(repo, since, "agy:" + cid) if repo else []
   rec["dbs"] = cands
   dbp = pick_db(cands)
@@ -1777,12 +1803,13 @@ except Exception:
 
 /**
  * The argv that prints the live rows of agy-job calls: each call's `{callId, name, steps, stepsTotal,
- * handoff, verifyPending}`. The db is the newest conversation mentioning `--repo` (both separators)
- * changed after the call started.
+ * handoff, verifyPending, model}`. The db is the newest conversation mentioning `--repo` (both separators)
+ * changed after the call started. `model` is the job dir's `heartbeat.json` model: the dir named by `jobid`,
+ * else the newest whose heartbeat names this job and started after the call.
  */
 export const agyProbe = (
   python: string | readonly string[],
-  calls: { callId: string; name: string; repo: string; since: number; handoff?: string }[],
+  calls: { callId: string; name: string; repo: string; since: number; handoff?: string; jobid?: string }[],
   cache: Record<string, string> = {},
 ): string[] => [...(typeof python === 'string' ? [python] : python), '-c', AGY_PY, JSON.stringify(calls), JSON.stringify(cache)]
 
@@ -1869,11 +1896,11 @@ export const agyLive = (steps: readonly AgyStep[], tree: string, total = steps.l
   return { now, work, think }
 }
 
-/** The model id an agy step blob names, '' when none does. */
+/** The model id an agy step blob names, '' when none does. File text in a blob names things like `"model": "none"`: only real ids count. */
 export const agyModel = (steps: readonly AgyStep[]): string => {
   for (let i = steps.length - 1; i >= 0; i -= 1) {
     for (const run of steps[i]!.runs) {
-      const m = /"(?:model|model_id|modelId)"\s*:\s*"([^"]{2,60})"/.exec(run)
+      const m = /"(?:model|model_id|modelId)"\s*:\s*"((?:gemini|claude|gpt)-[a-z0-9.-]{1,55})"/i.exec(run)
       if (m?.[1]) return m[1]
     }
   }
@@ -1985,7 +2012,7 @@ export const parseJobs = (stdout: string, now = 0): Job[] | null => {
   return now > 0 ? orderJobs(jobs, now) : jobs
 }
 
-export type AgyLive = { callId: string; name: string; steps: AgyStep[]; stepsTotal: number; handoff: string; verifyPending: boolean; db: string }
+export type AgyLive = { callId: string; name: string; steps: AgyStep[]; stepsTotal: number; handoff: string; verifyPending: boolean; db: string; model: string }
 
 /** `agyProbe` stdout as live rows; null on malformed output. */
 export const parseAgyLive = (stdout: string): AgyLive[] | null => {
@@ -2003,6 +2030,7 @@ export const parseAgyLive = (stdout: string): AgyLive[] | null => {
     stepsTotal: typeof x.stepsTotal === 'number' && x.stepsTotal >= 0 ? x.stepsTotal : 0,
     handoff: strOf(x.handoff),
     verifyPending: x.verifyPending === true,
+    model: strOf(x.model),
     db:
       pickAgyDb(
         listOf<unknown>(x.dbs)
@@ -2023,7 +2051,7 @@ export const applyAgyLive = (list: readonly Issued[], live: readonly AgyLive[]):
       ...i,
       now: rows.now,
       work: rows.work,
-      model: agyModel(l.steps) || i.model,
+      model: l.model || agyModel(l.steps) || i.model,
       worker: i.worker || parseJobText(l.handoff).backend,
       verifyPending: l.verifyPending,
     }
