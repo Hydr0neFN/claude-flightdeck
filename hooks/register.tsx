@@ -341,6 +341,22 @@ async function resetAll($: EngineInterface) {
   }))
 }
 
+/** Writes what the host says of the context fill, the cost and the rate limits; a count from the host ends an estimate. */
+async function noteUsage($: EngineInterface, u: Awaited<ReturnType<EngineInterface['session']['usage']>>, compactFor: number) {
+  await update($, usage, x => ({
+    ...normalize(DEFAULT_USAGE, x),
+    pct: u.context.percent ?? null,
+    tokens: u.context.tokens ?? null,
+    window: u.context.window,
+    compactFor,
+    compactMisses: 0,
+    hasFill: u.context.tokens !== undefined,
+    isFillEstimate: false,
+    costUsd: u.cost?.usd ?? null,
+    limits: u.rateLimits.map(limitOf),
+  }))
+}
+
 /**
  * Stores the compaction window for the model window `window`. A `summary` breakdown estimates locally
  * and sends no request; until the host gives one, the gauge stays on the model's window (afterCompactRead).
@@ -406,16 +422,15 @@ async function pollFeed($: EngineInterface, argv: string[], lock: { inFlight: bo
 /**
  * Fills the main panel at start instead of at the first request: the model (`$.session.model()`), the
  * effort (`effortLevel`) and the permission mode (`permissions.defaultMode`) from the settings, each only
- * where nothing is known yet. A resumed session (it has prompts already) whose host has no fill yet gets
- * the context from a local `summary` breakdown, marked as an estimate until the first response counts it.
- * Every read is best effort.
+ * where nothing is known yet. A session whose host has no fill yet (a new one, or one just resumed or
+ * cleared) gets the context from a local `summary` breakdown (system prompt, tools, memory), marked as an
+ * estimate until the first response counts it. Every read is best effort.
  */
-async function seedResumed($: EngineInterface, u: { context: { tokens?: number; window: number } } | null) {
-  const [model, effort, perms, turns] = await Promise.all([
+async function seedResumed($: EngineInterface, u: Parameters<typeof noteUsage>[1] | null) {
+  const [model, effort, perms] = await Promise.all([
     $.session.model().catch(() => ''),
     $.settings.read({ key: 'effortLevel' }).catch(() => undefined),
     $.settings.read({ key: 'permissions' }).catch(() => undefined),
-    $.session.turns().catch(() => 0),
   ])
   const mode = isObject(perms) && typeof perms.defaultMode === 'string' ? perms.defaultMode : ''
   await update($, main, x => {
@@ -427,7 +442,7 @@ async function seedResumed($: EngineInterface, u: { context: { tokens?: number; 
       mode: m.mode || mode,
     }
   })
-  if (turns <= 0 || !u || u.context.tokens !== undefined) return
+  if (!u || u.context.tokens !== undefined) return
   const r = await $.session.usage({ breakdown: 'summary' }).catch(() => null)
   const b = r?.context.breakdown
   if (!b || !(b.totalTokens > 0)) return
@@ -775,19 +790,7 @@ export const register: Register = (on, options) => {
     // A resumed session has a fill to draw already: its compaction window is read now, not at its first
     // measurement. Any other start forgets the last reading (the setting may have changed) for that one to read.
     const resumedWindow = u && u.context.tokens !== undefined && u.context.window > 0 ? u.context.window : 0
-    if (u) {
-      await update($, usage, x => ({
-        ...normalize(DEFAULT_USAGE, x),
-        pct: u.context.percent ?? null,
-        tokens: u.context.tokens ?? null,
-        window: u.context.window,
-        compactFor: resumedWindow,
-        compactMisses: 0,
-        hasFill: u.context.tokens !== undefined,
-        costUsd: u.cost?.usd ?? null,
-        limits: u.rateLimits.map(limitOf),
-      }))
-    }
+    if (u) await noteUsage($, u, resumedWindow)
     if (cfg.openOnStart) void openPane($, cfg).catch(() => undefined)
     await refreshStatus($, cfg)
     // The feed starts before the slow part of the start-up (next(e), the resume seed), so its rows are there as soon as the pane is.
