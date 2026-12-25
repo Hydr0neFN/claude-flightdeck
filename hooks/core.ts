@@ -28,6 +28,7 @@ import type {
   MeshTask,
   Moment,
   Receipt,
+  Said,
   Roster,
   Tally,
   ToolNote,
@@ -123,11 +124,11 @@ export const normalizeLog = (stored: unknown): LogLine[] =>
 
 // ---------------------------------------------------------------- config
 
-export type Panel = 'main' | 'work' | 'architect' | 'consult' | 'gate' | 'agents' | 'loops' | 'receipt' | 'log'
-const PANELS: readonly Panel[] = ['main', 'work', 'architect', 'consult', 'gate', 'agents', 'loops', 'receipt', 'log']
+export type Panel = 'main' | 'work' | 'architect' | 'consult' | 'gate' | 'agents' | 'loops' | 'receipt' | 'messages' | 'log'
+const PANELS: readonly Panel[] = ['main', 'work', 'architect', 'consult', 'gate', 'agents', 'loops', 'receipt', 'messages', 'log']
 
 /** The panels a session shows unless its options say otherwise. */
-export const DEFAULT_PANELS = 'main,work,consult,architect,loops,receipt'
+export const DEFAULT_PANELS = 'main,work,consult,architect,loops,receipt,messages'
 
 export type Config = {
   architect: RegExp
@@ -1186,6 +1187,100 @@ export const fitLegend = <T extends { label: string }>(items: T[], width: number
 
 /** The cells a string takes in a terminal: one per character. */
 export const cellWidth = (s: string) => [...s].length
+
+// ---------------------------------------------------------------- messages panel
+
+/** Messages kept for the panel; the oldest go first. */
+export const SAID_MAX = 400
+
+const isWide = (c: string) => /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u.test(c)
+
+/** A line cut to `n` terminal cells, with CJK and emoji counted as two. */
+export const cutCells = (s: string, n: number) => {
+  const chars = [...s]
+  const width = chars.reduce((sum, c) => sum + (isWide(c) ? 2 : 1), 0)
+  if (width <= n) return s
+  let out = ''
+  let used = 0
+  for (const c of chars) {
+    const w = isWide(c) ? 2 : 1
+    if (used + w > n - 1) break
+    out += c
+    used += w
+  }
+  return n < 1 ? '' : `${out.trimEnd()}…`
+}
+
+/** The first line of a reply that says something, without its markdown marks; '' when there is none. */
+export const saidLine = (text: string) => {
+  for (const raw of text.split('\n')) {
+    if (/^\s*(```|~~~)/.test(raw)) continue
+    const one = raw
+      .replace(/^\s*(#{1,6}\s+|>\s*|[-*+]\s+)+/, '')
+      .replace(/\*\*|`/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (/[\p{L}\p{N}]/u.test(one)) return [...one].slice(0, 200).join('')
+  }
+  return ''
+}
+
+export const normalizeSaid = (stored: unknown): Said[] =>
+  listOf<Record<string, unknown>>(stored)
+    .filter(x => isObject(x) && typeof x.id === 'string' && x.id !== '')
+    .map(x => ({ id: String(x.id), at: typeof x.at === 'number' ? x.at : 0, text: String(x.text ?? '') }))
+
+export const addSaid = (list: Said[], s: Said): Said[] => (s.text === '' || list.some(x => x.id === s.id) ? list : [...list, s].slice(-SAID_MAX))
+
+/** `16:02` today, `12/24 16:02` on another day, `--:--` when unknown. */
+export const saidTime = (at: number, now: number) => {
+  if (at <= 0) return '--:--'
+  const d = new Date(at)
+  const hm = fmtClock(at).slice(0, 5)
+  return d.toDateString() === new Date(now).toDateString()
+    ? hm
+    : `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${hm}`
+}
+
+/** The messages panel's page, newest first: a fixed few rows, so the panels around it keep theirs. */
+export const saidPage = (list: Said[], page: number, bodyRows: number) => {
+  const size = bodyRows >= 50 ? 10 : bodyRows >= 34 ? 6 : 4
+  const pages = Math.max(1, Math.ceil(list.length / size))
+  const at = Math.min(Math.max(0, page), pages - 1)
+  return { rows: [...list].reverse().slice(at * size, (at + 1) * size), page: at, pages }
+}
+
+/** Prints `{uuid: ms}` for the assistant rows in the last 16 MB of a transcript file. */
+export const SAID_PY = String.raw`import json, os, sys
+from datetime import datetime
+out = {}
+try:
+  with open(sys.argv[1], "rb") as f:
+    f.seek(max(0, os.fstat(f.fileno()).st_size - 16000000))
+    for line in f:
+      if b'"assistant"' not in line or b'"text"' not in line:
+        continue
+      try:
+        r = json.loads(line)
+        if r.get("type") == "assistant":
+          out[r["uuid"]] = int(datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp() * 1000)
+      except Exception:
+        pass
+except OSError:
+  pass
+print(json.dumps(dict(list(out.items())[-2000:])))`
+
+export const saidProbe = (python: readonly string[], transcript: string): string[] => [...python, '-c', SAID_PY, transcript]
+
+/** `saidProbe` stdout as times by row id; empty when it is not JSON. */
+export const parseSaidTimes = (stdout: string): Map<string, number> => {
+  try {
+    const raw: unknown = JSON.parse(stdout)
+    return new Map(Object.entries(isObject(raw) ? raw : {}).filter((x): x is [string, number] => typeof x[1] === 'number'))
+  } catch {
+    return new Map()
+  }
+}
 
 /**
  * How many pieces of a line fit in `room` cells, in order from the start: each piece is `lead` extra cells

@@ -129,6 +129,13 @@ import {
   DONE_KEEP_MS,
   STALE_AFTER_MS,
   MESH_PY,
+  SAID_MAX,
+  addSaid,
+  cutCells,
+  parseSaidTimes,
+  saidLine,
+  saidPage,
+  saidTime,
   consultLockNote,
   consultSummaryLine,
   engineModel,
@@ -335,8 +342,8 @@ test('consults open, close by id, and draw on a shared timeline', () => {
 
 test('config is read leniently: bad values fall back to defaults', () => {
   const d = parseConfig({})
-  expect([d.maxCards, d.paneColumns, d.layout, d.motion, d.moments, d.panels.length]).toEqual([3, 66, 'auto', true, true, 6])
-  expect(d.panels).toEqual(['main', 'work', 'consult', 'architect', 'loops', 'receipt'])
+  expect([d.maxCards, d.paneColumns, d.layout, d.motion, d.moments, d.panels.length]).toEqual([3, 66, 'auto', true, true, 7])
+  expect(d.panels).toEqual(['main', 'work', 'consult', 'architect', 'loops', 'receipt', 'messages'])
   expect(d.panels[2]).toBe('consult')
   expect(d.architect.test('fable-advisor:fable-advisor')).toBe(true)
   const c = parseConfig({ architectPattern: '([', maxCards: 99, layout: 'diagonal', panels: 'log, gate ,nope,gate', motion: 'off' })
@@ -4687,4 +4694,90 @@ test('the live state file: written on a change, rewritten every 30 s, follows a 
   expect(writes.length).toBe(n + 1)
   await $.session.end({ reason: 'other' } as never)
   expect(removed).toEqual(['/cfg/state/flightdeck/sid-1.json'])
+})
+
+const MESSAGES_PANELS = { options: { panels: 'main,messages' } }
+
+/** Main writes one transcript row, as the engine files it. */
+const writes = ($: Parameters<TestBody>[0], uuid: string, text: string, agentId?: string) =>
+  $.session.append({
+    message: { type: 'assistant', role: 'assistant', content: [{ type: 'text', text }] },
+    door: 'response',
+    origin: { kind: 'model' },
+    uuid,
+    ...(agentId ? { agentId } : {}),
+  } as never)
+
+test('a message row is the first line that says something, without markdown marks', () => {
+  expect(saidLine('\n## **Done**: `npm test` passes\nmore')).toBe('Done: npm test passes')
+  expect(saidLine('```\n---\n- 測試跑過了')).toBe('測試跑過了')
+  expect(saidLine(' \n---\n')).toBe('')
+})
+
+test('a message row is cut by cells, so CJK text fits too', () => {
+  expect(cutCells('abcdef', 6)).toBe('abcdef')
+  expect(cutCells('abcdefg', 6)).toBe('abcde…')
+  expect(cutCells('測試跑過了', 10)).toBe('測試跑過了')
+  expect(cutCells('測試跑過了', 8)).toBe('測試跑…')
+})
+
+test('messages keep one row per id up to the cap, and page newest first', () => {
+  let list = addSaid([], { id: 'a', at: 1, text: 'one' })
+  expect(addSaid(list, { id: 'a', at: 2, text: 'again' })).toEqual(list)
+  for (let i = 0; i < SAID_MAX + 5; i += 1) list = addSaid(list, { id: `m${i}`, at: i, text: `t${i}` })
+  expect(list.length).toBe(SAID_MAX)
+  const p = saidPage(list, 0, 70)
+  expect(p.rows.length).toBe(10)
+  expect(p.rows[0]?.id).toBe(`m${SAID_MAX + 4}`)
+  expect(saidPage(list, 9999, 70).page).toBe(p.pages - 1)
+  expect(saidPage(list, 0, 20).rows.length).toBe(4)
+})
+
+test('a message time is HH:MM today, with the date on another day, and dashes when unknown', () => {
+  const now = new Date(2026, 11, 25, 16, 30).getTime()
+  expect(saidTime(new Date(2026, 11, 25, 9, 5).getTime(), now)).toBe('09:05')
+  expect(saidTime(new Date(2026, 11, 24, 9, 5).getTime(), now)).toBe('12/24 09:05')
+  expect(saidTime(0, now)).toBe('--:--')
+  expect(parseSaidTimes('{"a": 5, "b": "x"}').get('a')).toBe(5)
+  expect(parseSaidTimes('not json').size).toBe(0)
+})
+
+test('the messages panel lists what main said, folds, and says so when a jump is refused', MESSAGES_PANELS, async ($, on) => {
+  const clock = engine(on)
+  // The kit has no transcript to scroll, so the jump is refused here and the person is told why.
+  const toasts: string[] = []
+  on('ui.toast', (_$, e) => {
+    toasts.push(String(e.text))
+    return { value: undefined } as never
+  })
+  await clock.advance(JOBS_NOW)
+  await writes($, 'u1', 'First answer')
+  await writes($, 'u2', '第二個回覆')
+  await writes($, 'u3', 'from a subagent', 'agent-1')
+  const ui = await $.ui.mount({ ...pane(40), surface: 'terminal' })
+  expect(await ui.find({ text: /messages · 2 · last \d\d:\d\d/ })).toBeDefined()
+  expect(await ui.find({ text: /\d\d:\d\d {2}First answer/ })).toBeDefined()
+  expect(await ui.find({ text: /第二個回覆/ })).toBeDefined()
+  expect(await ui.find({ text: /from a subagent/ })).toBeUndefined()
+  expect(spillsOf(await ui.drawn(), 40)).toEqual([])
+  await ui.press({ key: 'said-u1' })
+  expect(toasts.length).toBe(1)
+  expect(toasts[0]).toContain('jump to that message')
+  await ui.press({ key: 'messages-fold' })
+  expect(await ui.find({ text: /▸ messages · 2/ })).toBeDefined()
+  expect(await ui.find({ text: /First answer/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('older messages are a page away', MESSAGES_PANELS, async ($, on) => {
+  engine(on)
+  for (let i = 1; i <= 12; i += 1) await writes($, `p${i}`, `answer number ${i}.`)
+  const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
+  expect(await ui.find({ text: /number 12\./ })).toBeDefined()
+  expect(await ui.find({ text: /number 2\./ })).toBeUndefined()
+  await ui.press({ key: 'messages-older' })
+  expect(await ui.find({ text: /number 2\./ })).toBeDefined()
+  await ui.press({ key: 'messages-newer' })
+  expect(await ui.find({ text: /number 12\./ })).toBeDefined()
+  await ui.unmount()
 })

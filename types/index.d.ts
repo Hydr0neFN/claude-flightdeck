@@ -183,7 +183,25 @@ export type Receipt = {
 
 export type Layout = 'auto' | 'compact' | 'wide' | 'mini'
 
-export type View = { expanded: string | null; gateOpen: Bucket | null; layout: Layout | null }
+export type View = {
+  expanded: string | null
+  gateOpen: Bucket | null
+  layout: Layout | null
+  /** The messages panel is folded to its header row; absent = open. */
+  messagesFolded?: boolean
+  /** Which page of the messages panel shows, 0 (or absent) = the newest. */
+  messagesPage?: number
+}
+
+/** One text the main loop wrote: a row of the messages panel. */
+export type Said = {
+  /** The transcript row's uuid, which is also the `requestId` `$.ui.scroll` takes. */
+  id: string
+  /** When it was written, ms; 0 = unknown. */
+  at: number
+  /** Its first line, without markdown marks. */
+  text: string
+}
 
 export type Roster = { architectTypes: string[] }
 
@@ -351,6 +369,7 @@ declare module 'claude-code' {
       mesh: MeshTask[]
       loops: Loop[]
       log: LogLine[]
+      said: Said[]
       turn: Turn
       receipt: Receipt | null
       view: View
