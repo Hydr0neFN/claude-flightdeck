@@ -40,9 +40,9 @@
     },
     "panels": {
       "title": "Panels",
-      "description": "Comma-separated panels in display order: main, work, architect, consult, gate, agents, loops, receipt, log. Leave one out to hide it.",
+      "description": "Comma-separated panels in display order: main, work, architect, consult, gate, agents, loops, receipt, messages, log. Leave one out to hide it.",
       "type": "string",
-      "default": "main,work,consult,architect,loops,receipt"
+      "default": "main,work,consult,architect,loops,receipt,messages"
     },
     "motion": {
       "title": "Motion",

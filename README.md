@@ -69,6 +69,7 @@ https://github.com/user-attachments/assets/9ad0fcc3-c81c-427a-a743-f7b6c49f5885
 | **agents** | cards side by side while they fit: the task, type, live context and output tokens, steps, a running clock, `max_tokens` in red. Beyond that, swimlanes on one time axis. Farmer jobs and agy-job calls live in the `work` tree | `agent.spawn`, `turn.step`, `tool.call`, `turn.complete` |
 | **loops** | model loops that match no card: workflow agents, compactions, memory forks | `turn.step` ids no card claims |
 | **receipt** | the running turn, or the last one: duration, agents, edits, errors, cost added | `turn.start`, `turn.complete` |
+| **messages** | what the main loop wrote, newest first: the time and first line of each message. Press a row to scroll the conversation to that message; press the header to fold the panel. 4, 6 or 10 rows by pane height, with `older` / `newer` for the rest (the last 400). A jump the host refuses (a message rewound away, a host that cannot scroll) shows a toast with the reason | `session.append`; on a resume, `$.session.messages()` and the times in the transcript file |
 | **log** | prompts, spawns, completions, consults, edits, errors and denials; filtered to one agent while you view its transcript | all of the above |
 
 Connectors animate only while work flows: a turn is running, an agent is running, or a consult is open. Panels with nothing to show take no room, so a session with no agents, no plan and no workers shows just the main box.
@@ -109,11 +110,12 @@ Flightdeck only watches. Every hook passes its event on unchanged: it never deni
 | every permission verdict | `tool.check` |
 | subagent spawns, their model requests and token usage, and their final answers | `agent.spawn`, `turn.step`, `turn.complete` |
 | your prompts' first 70 characters, for the log | `turn.start` |
+| the first line (up to 200 characters) of each message the main loop writes, for the messages panel; only while that panel is shown | `session.append`, `$.session.messages()` |
 | context, cost and rate-limit readings | `session.measure`, `$.session.usage()` |
 | the context breakdown `/context` shows (its categories, memory-file paths, MCP tools, agents and skills), estimated locally once per model; it keeps only the compaction window from it | `$.session.usage({ breakdown: 'summary' })` |
 | advisor tool calls in the assistant's responses (their content is encrypted) | `session.append` |
 
-What it keeps: short summaries (a tool name plus a path or command, with credentials masked) in session state, which ends with the session. It makes **no** network requests and calls no model. Its only processes are local read-only python probes: they read the consult run files and locks, the farmer job dirs and handoffs, and the agy conversation store, and write nothing. It writes one file, `<config dir>/state/flightdeck/<session id>.json`: the model, effort, context tokens, cache time and running flag of this session (no text, no paths), for other local programs such as agent-mesh. The file goes away when the session ends. It stores nothing else outside the session. `claude plugin validate .` prints exactly what it hooks and calls.
+What it keeps: short summaries (a tool name plus a path or command, with credentials masked) in session state, which ends with the session. It makes **no** network requests and calls no model. Its only processes are local read-only python probes: they read the consult run files and locks, the farmer job dirs and handoffs, the agy conversation store, and (for the times of a resumed session's messages) the session's own transcript file, and write nothing. It writes one file, `<config dir>/state/flightdeck/<session id>.json`: the model, effort, context tokens, cache time and running flag of this session (no text, no paths), for other local programs such as agent-mesh. The file goes away when the session ends. It stores nothing else outside the session. `claude plugin validate .` prints exactly what it hooks and calls.
 
 ## What is inferred, not measured
 
@@ -136,7 +138,7 @@ In `/config`, or under `pluginConfigs[<id>].options` in your user `settings.json
 | `matchDescriptions` | `false` | also match agent descriptions, not just type names |
 | `architectLabel` | `ARCHITECT` | the architect's name in the pane |
 | `gateLabel` | `GATE` | the permission panel's name |
-| `panels` | `main,work,consult,architect,loops,receipt` | which panels show, in order; `agents`, `gate` and `log` are still valid names |
+| `panels` | `main,work,consult,architect,loops,receipt,messages` | which panels show, in order; `agents`, `gate` and `log` are still valid names |
 | `layout` | `auto` | `mini`, `compact`, `wide`, or `auto` (mini inline, wide from 110 columns docked) |
 | `maxCards` | `3` | cards side by side before swimlanes (1–6); fewer if the pane is too narrow |
 | `paneColumns` | `66` | columns the docked pane asks for, 40 or more. Claude Code caps the dock at 45% of the terminal, and a width you dragged it to, in this session or an earlier one, wins. The wide layout starts at 110, so it needs a terminal of about 245 columns, or `layout: wide` |

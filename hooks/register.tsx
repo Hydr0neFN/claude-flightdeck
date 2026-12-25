@@ -1,9 +1,18 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderChildren } from 'claude-code'
 
-import type { AgentCard, Architect, Bucket, Check, CheckpointTail, ConsultEngineState, ConsultState, Feed, Gate, Issued, Job, Layout, LogLine, Loop, Main, MeshTask, Roster, Turn, Usage, View } from '../types'
+import type { AgentCard, Architect, Bucket, Check, CheckpointTail, ConsultEngineState, ConsultState, Feed, Gate, Issued, Job, Layout, LogLine, Loop, Main, MeshTask, Roster, Said, Turn, Usage, View } from '../types'
 import {
   AGY_SHOW_MS,
+  SAID_MAX,
+  addSaid,
+  cutCells,
+  normalizeSaid,
+  parseSaidTimes,
+  saidLine,
+  saidPage,
+  saidProbe,
+  saidTime,
   CONSULT_TABLE_DUR_W,
   PYTHON_CANDIDATES,
   WORK_DETAIL_COLS,
@@ -166,6 +175,7 @@ const issued = atom({ plugin: 'flightdeck', key: 'issued' } as const, [])
 const mesh = atom({ plugin: 'flightdeck', key: 'mesh' } as const, [])
 const loops = atom({ plugin: 'flightdeck', key: 'loops' } as const, [])
 const log = atom({ plugin: 'flightdeck', key: 'log' } as const, [])
+const said = atom({ plugin: 'flightdeck', key: 'said' } as const, [])
 const turn = atom({ plugin: 'flightdeck', key: 'turn' } as const, DEFAULT_TURN)
 const receipt = atom({ plugin: 'flightdeck', key: 'receipt' } as const, null)
 const view = atom({ plugin: 'flightdeck', key: 'view' } as const, DEFAULT_VIEW)
@@ -324,6 +334,7 @@ async function resetAll($: EngineInterface) {
   await update($, mesh, () => [])
   await update($, loops, () => [])
   await update($, log, () => [])
+  await update($, said, () => [])
   await update($, turn, () => DEFAULT_TURN)
   await update($, receipt, () => null)
   await update($, view, () => DEFAULT_VIEW)
@@ -629,6 +640,57 @@ async function pollJobs($: EngineInterface, root: string, lock: JobsLock) {
   }
 }
 
+const SAID_TIMEOUT_MS = 5_000
+
+/**
+ * Fills the messages panel from the transcript: the text rows main wrote before Flightdeck could note them (a
+ * resumed session, a rewind, a reset). The engine's rows carry no time, so the times come from the transcript file;
+ * a row the panel already holds keeps its own.
+ */
+async function seedSaid($: EngineInterface) {
+  const rows = await $.session.messages({ last: 4096 }).catch(() => [])
+  if (!Array.isArray(rows)) return
+  const seeds: Said[] = []
+  for (const r of rows) {
+    const text = r.role === 'assistant' ? saidLine(r.text) : ''
+    if (r.uuid && text) seeds.push({ id: r.uuid, at: 0, text })
+  }
+  if (seeds.length === 0) return
+  let times = new Map<string, number>()
+  const info = await $.session.info().catch(() => null)
+  if (info?.transcriptPath) {
+    for (const py of PYTHON_CANDIDATES) {
+      const res = await $.process.run(saidProbe(py, info.transcriptPath), { timeoutMs: SAID_TIMEOUT_MS }).catch(() => null)
+      if (res && res.exitCode === 0) {
+        times = parseSaidTimes(res.stdout)
+        break
+      }
+    }
+  }
+  await update($, said, x => {
+    const old = normalizeSaid(x)
+    const atOf = new Map(old.map(s => [s.id, s.at]))
+    const ids = new Set(seeds.map(s => s.id))
+    const filled = seeds.map(s => ({ ...s, at: atOf.get(s.id) || times.get(s.id) || 0 }))
+    // Rows from before a compaction are not in the engine's list any more; rows noted while this read ran are newer.
+    const first = old.findIndex(s => ids.has(s.id))
+    const before = first < 0 ? [] : old.slice(0, first)
+    const after = old.slice(Math.max(0, first)).filter(s => !ids.has(s.id))
+    return [...before, ...filled, ...after].slice(-SAID_MAX)
+  })
+}
+
+/** Scrolls the main conversation to a message, leaving an agent's transcript first when one is in view. */
+async function jumpTo($: EngineInterface, id: string, isAgentInView: boolean) {
+  try {
+    if (isAgentInView) await $.ui.view({})
+    const moved = await $.ui.scroll({ to: { requestId: id }, block: 'start' })
+    if (moved.deny) $.ui.toast(`Can't jump to that message: ${moved.deny}`)
+  } catch {
+    $.ui.toast("Can't jump to that message here")
+  }
+}
+
 const MESH_TIMEOUT_MS = 2_000
 
 /**
@@ -865,6 +927,7 @@ export const register: Register = (on, options) => {
       await refreshStatus($, cfg)
     }
     await seedResumed($, u)
+    if (cfg.panels.includes('messages')) void seedSaid($).catch(() => undefined)
     await refreshStatus($, cfg)
     stopCacheTimer?.()
     const stopH: unknown = $.clock.every(CACHE_TICK_MS, () => {
@@ -981,6 +1044,10 @@ export const register: Register = (on, options) => {
     if (u) await noteUsage($, u, window)
     if (window > 0) await readCompactWindow($, window)
     await seedResumed($, u)
+    if (cfg.panels.includes('messages')) {
+      await update($, said, () => [])
+      void seedSaid($).catch(() => undefined)
+    }
     await refreshStatus($, cfg)
     if (cfg.feedCommand.length > 0) void pollFeed($, cfg.feedCommand, feedLock)
     if (cfg.panels.includes('consult')) void pollConsult($, cfg.consultDir, consultLock)
@@ -999,6 +1066,8 @@ export const register: Register = (on, options) => {
     if (verb === 'reset') {
       await resetAll($)
       forget()
+      // The messages are the conversation's own, so a reset reads them again.
+      if (cfg.panels.includes('messages')) void seedSaid($).catch(() => undefined)
       await refreshStatus($, cfg)
       return { text: 'Flightdeck reset.' }
     }
@@ -1313,6 +1382,12 @@ export const register: Register = (on, options) => {
   // Only response rows carry them. A managed plugin may pass user plugins over on other doors.
   on('session.append', { door: 'response' }, async ($, e, next) => {
     if (!e.agentId && e.message.type === 'assistant') {
+      const words = (e.message.content as unknown as readonly { type: string; text?: string }[]).map(b => (b.type === 'text' ? (b.text ?? '') : '')).join('\n')
+      const text = cfg.panels.includes('messages') ? saidLine(words) : ''
+      if (text) {
+        const at = await $.clock.now()
+        await update($, said, x => addSaid(normalizeSaid(x), { id: e.uuid, at, text }))
+      }
       const a = await getArchitect($)
       // Consults this row opened: their result may be in the same row, after the stale read above.
       const opened = new Set<string>()
@@ -1453,7 +1528,7 @@ export const register: Register = (on, options) => {
     const hasRail = hasClient && !faulted.has(faultKey(e.surface, 'rail.tsx'))
     const hasRing = hasClient && !faulted.has(faultKey(e.surface, 'ring.tsx'))
     const hasClock = hasClient && !faulted.has(faultKey(e.surface, 'elapsed.tsx'))
-    const [m, u, a, cs, g, cards, jobsNow, issuedNow, meshTasks, lp, lines, t, r, v, f, now, mono] = await Promise.all([
+    const [m, u, a, cs, g, cards, jobsNow, issuedNow, meshTasks, lp, lines, t, r, v, f, now, mono, saidRaw] = await Promise.all([
       getMain($),
       getUsage($),
       getArchitect($),
@@ -1471,7 +1546,9 @@ export const register: Register = (on, options) => {
       cfg.feedCommand.length > 0 ? getFeed($) : null,
       $.clock.now(),
       (monoRead ??= readMono($)),
+      read($, said),
     ])
+    const messages = normalizeSaid(saidRaw)
     // What the turn's job runners cost on their own models, beside Claude's own spend: `· jobs +$0.05` / `· jobs free`.
     const jobsLabel = (x: { since?: number }) => {
       const n = typeof x.since === 'number' ? jobsCost(cards, x.since) : null
@@ -1503,6 +1580,7 @@ export const register: Register = (on, options) => {
       agents: cards.length === 0,
       loops: lp.length === 0,
       receipt: !m.isRunning && !r,
+      messages: messages.length === 0,
       log: false,
     }
     const panels = cfg.panels.filter(p => !isEmpty[p])
@@ -2053,9 +2131,10 @@ export const register: Register = (on, options) => {
     // ---- work: one live tree of who is doing what (rules 3-6). Every row is recomputed from the
     // pane size on each render: nothing about the layout is cached.
     const workHas = (p: Panel) => panels.includes(p)
+    const saidShown = saidPage(messages, v.messagesPage ?? 0, bodyRows)
     const workRailRows = panels.reduce((n, p, i) => {
       const prev = panels[i - 1]
-      if (i === 0 || p === 'agents' || prev === 'agents' || p === 'consult' || prev === 'consult' || p === 'log' || p === 'loops' || prev === 'loops') return n
+      if (i === 0 || p === 'agents' || prev === 'agents' || p === 'consult' || prev === 'consult' || p === 'log' || p === 'loops' || prev === 'loops' || p === 'messages' || prev === 'messages') return n
       return n + 1
     }, 0)
     // The rows every other shown panel needs; the tree gets what is left of the pane's body.
@@ -2078,6 +2157,7 @@ export const register: Register = (on, options) => {
         if (expandedCard) n += 12
       }
       if (workHas('loops')) n += 1
+      if (workHas('messages')) n += v.messagesFolded ? 1 : 1 + saidShown.rows.length + (saidShown.pages > 1 ? 1 : 0)
       if (workHas('receipt')) {
         const jobN = r ? turnJobs(jobsNow, issuedNow, r.since, r.since + r.durationMs).length : 0
         const panelN = r ? turnConsults(cs?.run ?? null, r.since, r.since + r.durationMs).length : 0
@@ -2568,6 +2648,38 @@ export const register: Register = (on, options) => {
     const colorOf = (l: LogLine) =>
       l.kind === 'error' ? C.warn : l.kind === 'consult' ? C.arch : l.who === 'main' ? C.main : l.who === 'gate' ? C.gate : l.who === 'you' ? C.text : C.agent
     // Below 40 columns a line keeps its minute, not its second, and a shorter name.
+    // ---- messages: when main said what; a press scrolls the conversation there
+    const turnPage = (page: number) => () => update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), messagesPage: page }))
+    const messagesPanel = (w: number) => {
+      const isFolded = v.messagesFolded === true
+      const last = messages[messages.length - 1]
+      const head = `${isFolded ? '▸' : '▾'} messages · ${messages.length}${last ? ` · last ${saidTime(last.at, now)}` : ''}`
+      return (
+        <Box flexDirection="column" width={w}>
+          <Button
+            key="messages-fold"
+            plain
+            label={cutCells(head, w)}
+            onPress={() => update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), messagesFolded: !isFolded, messagesPage: 0 }))}
+          />
+          {isFolded
+            ? null
+            : saidShown.rows.map(s => (
+                <Box key={`said-row-${s.id}`} width={w} paddingLeft={2} overflow="hidden">
+                  <Button key={`said-${s.id}`} plain label={cutCells(`${saidTime(s.at, now)}  ${s.text}`, w - 2)} onPress={() => jumpTo($, s.id, viewed !== null)} />
+                </Box>
+              ))}
+          {!isFolded && saidShown.pages > 1 ? (
+            <Box width={w} paddingLeft={2} columnGap={2} overflow="hidden">
+              {saidShown.page > 0 ? <Button key="messages-newer" plain label="‹ newer" onPress={turnPage(saidShown.page - 1)} /> : null}
+              <Text color={C.faint}>{`${saidShown.page + 1}/${saidShown.pages}`}</Text>
+              {saidShown.page < saidShown.pages - 1 ? <Button key="messages-older" plain label="older ›" onPress={turnPage(saidShown.page + 1)} /> : null}
+            </Box>
+          ) : null}
+        </Box>
+      )
+    }
+
     const logPanel = (w: number) => (
       <Box flexDirection="column" borderStyle="round" borderColor={C.faint} paddingX={1} marginTop={1} width={w}>
         <Text dimColor wrap="truncate">
@@ -2609,7 +2721,9 @@ export const register: Register = (on, options) => {
                     ? loopsPanel(w)
                     : p === 'receipt'
                       ? receiptPanel(w)
-                      : logPanel(w)
+                      : p === 'messages'
+                        ? messagesPanel(w)
+                        : logPanel(w)
 
     // Panels with the flow between them; the agents panel draws its own rails.
     const column = (ps: Panel[], w: number) => (
@@ -2617,7 +2731,7 @@ export const register: Register = (on, options) => {
         {ps.map((p, i) => {
           const prev = ps[i - 1]
           const link =
-            i === 0 || p === 'agents' || prev === 'agents' || p === 'consult' || prev === 'consult' || p === 'log' || p === 'loops' || prev === 'loops'
+            i === 0 || p === 'agents' || prev === 'agents' || p === 'consult' || prev === 'consult' || p === 'log' || p === 'loops' || prev === 'loops' || p === 'messages' || prev === 'messages'
               ? null
               : rail(`link-${p}`, p === 'architect' ? advising : m.isRunning, p === 'architect' ? C.arch : C.main, w)
           return (
@@ -2867,6 +2981,7 @@ export const register: Register = (on, options) => {
           {column(panels.filter(p => p === 'agents' || p === 'loops' || p === 'receipt'), colW)}
         </Box>
         {panels.includes('consult') ? consultPanel(W) : null}
+        {panels.includes('messages') ? messagesPanel(W) : null}
         {panels.includes('log') ? logPanel(W) : null}
       </Box>
     ) : (
