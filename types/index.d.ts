@@ -43,6 +43,13 @@ export type Usage = {
   /** A main-loop response has come back since the context last started over (a new session, a /clear,
    *  a compaction), so `$.session.usage()` reports a fill until the next compaction. */
   hasFill: boolean
+  /** When the main loop last sent a request that was answered: its prompt cache lives `cacheTtl` ms from then.
+   *  Null (or absent in older state) = unknown: no label. */
+  cacheAt?: number | null
+  /** The prompt cache's lifetime in ms, from the kind of cache the responses wrote (5 minutes or 1 hour). */
+  cacheTtl?: number | null
+  /** The label the pane drew last, so the timer writes (and redraws) only when it changes. */
+  cacheText?: string
 }
 
 export type Consult = { id: string; at: number; endAt: number | null; moment: Moment; via: string }
