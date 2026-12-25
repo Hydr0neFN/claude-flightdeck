@@ -43,6 +43,8 @@ import {
   applyStep,
   bucketOf,
   buildConsultGrid,
+  cacheLabel,
+  noteCache,
   cellWidth,
   consultEngineDuration,
   consultGlyph,
@@ -338,6 +340,8 @@ async function resetAll($: EngineInterface) {
     compactions: 0,
     lastCompactAt: null,
     isCompactEstimate: false,
+    cacheAt: null,
+    cacheText: '',
   }))
 }
 
@@ -640,6 +644,14 @@ async function readMeshTasks($: EngineInterface, python: readonly string[]): Pro
 
 const MESH_TICK_MS = 5_000
 const CHECKPOINT_TICK_MS = 10_000
+const CACHE_TICK_MS = 10_000
+
+/** Redraws an idle session's cache label: a write only when the drawn text changes (about once a minute). */
+async function tickCache($: EngineInterface) {
+  const [u, now] = await Promise.all([getUsage($), $.clock.now()])
+  const text = cacheLabel(u, now)?.text ?? ''
+  if (text !== (u.cacheText ?? '')) await update($, usage, x => ({ ...normalize(DEFAULT_USAGE, x), cacheText: text }))
+}
 const CHECKPOINT_TIMEOUT_MS = 5_000
 
 type MeshLock = { inFlight: boolean; python: readonly string[]; last: string }
@@ -764,6 +776,7 @@ export const register: Register = (on, options) => {
   let stopMeshTimer: (() => void) | undefined
   const checkLock: CheckpointLock = { inFlight: false, python: [] }
   let stopCheckTimer: (() => void) | undefined
+  let stopCacheTimer: (() => void) | undefined
   // After resetAll the polls must write again even when a probe prints what it printed before the reset.
   const forget = () => {
     callLoop.clear()
@@ -809,6 +822,11 @@ export const register: Register = (on, options) => {
     }
     await seedResumed($, u)
     await refreshStatus($, cfg)
+    stopCacheTimer?.()
+    const stopH: unknown = $.clock.every(CACHE_TICK_MS, () => {
+      void tickCache($).catch(() => undefined)
+    })
+    stopCacheTimer = typeof stopH === 'function' ? (stopH as () => void) : undefined
     stopWorkerTimer?.()
     const stopW: unknown = $.clock.every(WORKER_INTERVAL_MS, () => {
       void pollWorkers($, workerLock)
@@ -889,6 +907,8 @@ export const register: Register = (on, options) => {
       stopMeshTimer = undefined
       stopCheckTimer?.()
       stopCheckTimer = undefined
+      stopCacheTimer?.()
+      stopCacheTimer = undefined
     }
     // The process goes on in another conversation, whose first request may find no fill: no compaction.
     if (e.reason === 'clear' || e.reason === 'resume') await update($, usage, x => ({ ...normalize(DEFAULT_USAGE, x), hasFill: false }))
@@ -1029,6 +1049,10 @@ export const register: Register = (on, options) => {
       const result = await s.result
       const speed = result.usage ? stepSpeed(sentAt, firstAt) : null
       if (speed) await update($, main, m => ({ ...normalize(DEFAULT_MAIN, m), speed }))
+      if (result.usage) {
+        const used = result.usage
+        await update($, usage, x => noteCache(normalize(DEFAULT_USAGE, x), used, sentAt))
+      }
       // Marked here, not at the next request: two compactions can come with one response between them.
       if (result.usage && !hasFill) await update($, usage, x => afterResponse(normalize(DEFAULT_USAGE, x)))
       return result
@@ -1105,7 +1129,8 @@ export const register: Register = (on, options) => {
       const now = await $.clock.now()
       await update($, usage, x => {
         const u = normalize(DEFAULT_USAGE, x)
-        return { ...u, compactions: u.compactions + 1, lastCompactAt: now }
+        // The cached prefix is gone with the old conversation: no label until the next response.
+        return { ...u, compactions: u.compactions + 1, lastCompactAt: now, cacheAt: null, cacheText: '' }
       })
       await say($, 'main', `context compacted (${e.trigger})`)
     }
@@ -1491,6 +1516,9 @@ export const register: Register = (on, options) => {
 
     // ---- main
     const ctxFill = contextFill(u, cfg.ctxBudget)
+    // The prompt cache matters while the session waits: a cold one is written again in full by the next message.
+    const cacheNow = m.isRunning ? null : cacheLabel(u, now)
+    const cachePiece = cacheNow ? { text: cacheNow.text, color: cacheNow.isHot ? C.amber : C.agent } : null
     const ctxGauge = ctxFill.pct !== null ? gauge(ctxFill.pct, 10) : null
     const showFeed = cfg.feedCommand.length > 0 && f !== null
     const hasFeedA = showFeed && (f.dsCny !== null || f.gem.length > 0)
@@ -1575,6 +1603,7 @@ export const register: Register = (on, options) => {
               : u.compactions > 0
                 ? [{ spans: [{ text: compactMark(u), color: C.amber }] }]
                 : []),
+            cachePiece ? { lead: 1, spans: [cachePiece] } : null,
             { lead: 2, spans: [{ text: 'effort ', dim: true }, { text: m.effort || '—', color: C.main, bold: true }] },
             showMode ? { lead: 2, spans: [{ text: shortMode(m.mode), dim: true }] } : null,
           ]),
@@ -2611,6 +2640,7 @@ export const register: Register = (on, options) => {
       } else if (u.compactions > 0) {
         vitals.push({ spans: [{ text: compactMark(u), color: C.amber }] })
       }
+      if (cachePiece) vitals.push({ spans: [cachePiece] })
       u.limits.slice(0, 2).forEach((l, i) => {
         vitals.push(meter(limitLabel(l.kind), l.pct, l.resetsAt ?? null, W, vitals.length > 0 || i > 0 ? 2 : 0))
       })

@@ -54,6 +54,9 @@ export const DEFAULT_USAGE: Usage = {
   isCompactEstimate: false,
   isCompactHooked: false,
   hasFill: false,
+  cacheAt: null,
+  cacheTtl: null,
+  cacheText: '',
 }
 export const DEFAULT_ARCHITECT: Architect = { consults: [], ids: [], seen: [], lastAdvice: '' }
 const ZERO: Tally = { rule: 0, ask: 0, cleared: 0, deny: 0 }
@@ -750,6 +753,24 @@ export const gauge = (pct: number, width: number) => {
 export const limitOf = (r: { kind: string; percentUsed: number; resetsAt?: string }) => {
   const at = r.resetsAt ? Date.parse(r.resetsAt) : NaN
   return { kind: r.kind, pct: r.percentUsed, resetsAt: Number.isFinite(at) ? at : null }
+}
+
+type CacheUsage = { cache_read_input_tokens?: number; cache_creation_input_tokens?: number; ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }
+
+/** The prompt cache after a main-loop response to a request sent at `at`. A response that only read the cache restarts
+ *  its lifetime and keeps the known one; one that neither read nor wrote says nothing. */
+export const noteCache = (u: Usage, s: CacheUsage, at: number): Usage => {
+  const ttl = (s.ephemeral_1h_input_tokens ?? 0) > 0 ? 3_600_000 : (s.ephemeral_5m_input_tokens ?? 0) > 0 ? 300_000 : (u.cacheTtl ?? null)
+  if (ttl === null || (s.cache_read_input_tokens ?? 0) + (s.cache_creation_input_tokens ?? 0) <= 0) return u
+  return { ...u, cacheAt: at, cacheTtl: ttl }
+}
+
+/** `hot 42m` (whole minutes left, `<1m` in the last one) or `cold`; null when the cache is unknown. */
+export const cacheLabel = (u: Usage, now: number): { isHot: boolean; text: string } | null => {
+  if (typeof u.cacheAt !== 'number' || typeof u.cacheTtl !== 'number') return null
+  const left = u.cacheAt + u.cacheTtl - now
+  if (left <= 0) return { isHot: false, text: 'cold' }
+  return { isHot: true, text: left < 60_000 ? 'hot <1m' : `hot ${Math.floor(left / 60_000)}m` }
 }
 
 /** Time left until a window resets, its two largest units: `25m`, `3h10m`, `4d2h`; empty when unknown or past. */

@@ -66,6 +66,8 @@ import {
   PALETTES,
   activeConsultLocks,
   buildConsultGrid,
+  cacheLabel,
+  noteCache,
   consultListLayout,
   consultProbe,
   consultUsesTable,
@@ -4593,4 +4595,49 @@ test('inline mini draws an agy row when the feed has gem meters and respects the
   expect(spillsOf(drawn, 80)).toEqual([])
   expect(desktopFaults(drawn, [])).toEqual([])
   await full.unmount()
+})
+
+test('the cache label: the lifetime comes from the kind written, a read restarts it, and the last minute reads <1m', () => {
+  const u1h = noteCache(DEFAULT_USAGE, { cache_creation_input_tokens: 9, ephemeral_1h_input_tokens: 9 }, 1000)
+  expect(u1h.cacheTtl).toBe(3_600_000)
+  expect(cacheLabel(u1h, 1000)).toEqual({ isHot: true, text: 'hot 60m' })
+  expect(cacheLabel(u1h, 1000 + 3_599_000)).toEqual({ isHot: true, text: 'hot <1m' })
+  expect(cacheLabel(u1h, 1000 + 3_600_000)).toEqual({ isHot: false, text: 'cold' })
+  const read = noteCache(u1h, { cache_read_input_tokens: 9 }, 61_000)
+  expect(read.cacheAt).toBe(61_000)
+  expect(read.cacheTtl).toBe(3_600_000)
+  expect(noteCache(DEFAULT_USAGE, { cache_creation_input_tokens: 9, ephemeral_5m_input_tokens: 9 }, 0).cacheTtl).toBe(300_000)
+  // Unknown: a read with no known lifetime, or older state with no field.
+  expect(cacheLabel(noteCache(DEFAULT_USAGE, { cache_read_input_tokens: 9 }, 1), 2)).toBe(null)
+  expect(noteCache(u1h, {}, 99)).toBe(u1h)
+})
+
+test('an idle main shows how long its prompt cache lasts, then cold; a running one and a subagent step show nothing new', { options: { panels: 'main' } }, async ($, on) => {
+  const clock = engine(on)
+  await clock.advance(3_600_000)
+  const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 50, ephemeral_1h_input_tokens: 50, model: 'x' }
+  on('turn.step', async function* () {
+    return { turnId: 'H1', index: 0, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage }
+  })
+  const step = async (agentId?: string) => {
+    const s = $.turn.step({ turnId: 'H1', index: 0, model: 'claude-opus-5-5', messageCount: 1, ...(agentId ? { agentId } : {}) })
+    for await (const _ of s) void _
+    await s.result
+  }
+  await $.turn.start({ text: 'go', turnId: 'H1' })
+  await step()
+  const ui = await $.ui.mount({ ...pane(64), surface: 'terminal' })
+  expect(await ui.find({ text: /hot/ })).toBeUndefined()
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'H1', reason: 'answer' })
+  expect(await ui.find({ text: /hot 60m/ })).toBeDefined()
+  await ui.unmount()
+  await clock.advance(20 * 60_000)
+  await step('sub1') // a subagent has a cache of its own
+  const later = await $.ui.mount({ ...pane(64), surface: 'terminal' })
+  expect(await later.find({ text: /hot 40m/ })).toBeDefined()
+  await later.unmount()
+  await clock.advance(41 * 60_000)
+  const cold = await $.ui.mount({ ...pane(64), surface: 'terminal' })
+  expect(await cold.find({ text: /^cold$/ })).toBeDefined()
+  await cold.unmount()
 })
