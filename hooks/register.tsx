@@ -44,6 +44,8 @@ import {
   bucketOf,
   buildConsultGrid,
   cacheLabel,
+  effortArg,
+  liveState,
   noteCache,
   cellWidth,
   consultEngineDuration,
@@ -443,6 +445,7 @@ async function seedResumed($: EngineInterface, u: Parameters<typeof noteUsage>[1
       ...m,
       model: m.model || (typeof model === 'string' ? model : ''),
       effort: m.effort || (typeof effort === 'string' ? effort : ''),
+      isEffortSeed: m.effort === '' || m.isEffortSeed === true,
       mode: m.mode || mode,
     }
   })
@@ -654,6 +657,45 @@ async function tickCache($: EngineInterface) {
 }
 const CHECKPOINT_TIMEOUT_MS = 5_000
 
+const LIVE_TICK_MS = 1_000
+const LIVE_REWRITE_MS = 30_000
+
+type LiveLock = { inFlight: boolean; stopped: boolean; last: string; at: number; file: string }
+
+/**
+ * Writes the main loop's live values to `<config dir>/state/flightdeck/<session id>.json` when they change, and at
+ * least every 30 s, so another local program (agent-mesh) reads them without parsing the transcript. Silent.
+ */
+async function writeLive($: EngineInterface, lock: LiveLock) {
+  if (lock.inFlight || lock.stopped) return
+  lock.inFlight = true
+  try {
+    const sid = await $.session.id()
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(sid)) return
+    const [m, u, now] = await Promise.all([read($, main), getUsage($), $.clock.now()])
+    const s = liveState(normalize(DEFAULT_MAIN, m), u, sid, now)
+    const text = JSON.stringify({ ...s, at: 0 })
+    if (text === lock.last && now - lock.at < LIVE_REWRITE_MS) return
+    // USERPROFILE first: on Windows a shell can set another HOME, and readers use the profile.
+    const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
+    const dir = (await $.env.get('CLAUDE_CONFIG_DIR')) || (home ? `${home}/.claude` : '')
+    if (!dir) return
+    const file = `${dir}/state/flightdeck/${sid}.json`
+    await $.fs.write(`${file}.tmp`, JSON.stringify(s))
+    await $.fs.rename(`${file}.tmp`, file)
+    // The session ended during the write: nothing may stay behind.
+    if (lock.stopped) return void (await $.fs.remove(file).catch(() => undefined))
+    if (lock.file && lock.file !== file) await $.fs.remove(lock.file).catch(() => undefined)
+    lock.last = text
+    lock.at = now
+    lock.file = file
+  } catch {
+    // Silent: a reader falls back when the file is old or missing.
+  } finally {
+    lock.inFlight = false
+  }
+}
+
 type MeshLock = { inFlight: boolean; python: readonly string[]; last: string }
 type CheckpointLock = { inFlight: boolean; python: readonly string[] }
 
@@ -777,6 +819,8 @@ export const register: Register = (on, options) => {
   const checkLock: CheckpointLock = { inFlight: false, python: [] }
   let stopCheckTimer: (() => void) | undefined
   let stopCacheTimer: (() => void) | undefined
+  const liveLock: LiveLock = { inFlight: false, stopped: false, last: '', at: 0, file: '' }
+  let stopLiveTimer: (() => void) | undefined
   // After resetAll the polls must write again even when a probe prints what it printed before the reset.
   const forget = () => {
     callLoop.clear()
@@ -827,6 +871,12 @@ export const register: Register = (on, options) => {
       void tickCache($).catch(() => undefined)
     })
     stopCacheTimer = typeof stopH === 'function' ? (stopH as () => void) : undefined
+    stopLiveTimer?.()
+    liveLock.stopped = false
+    const stopL: unknown = $.clock.every(LIVE_TICK_MS, () => {
+      void writeLive($, liveLock)
+    })
+    stopLiveTimer = typeof stopL === 'function' ? (stopL as () => void) : undefined
     stopWorkerTimer?.()
     const stopW: unknown = $.clock.every(WORKER_INTERVAL_MS, () => {
       void pollWorkers($, workerLock)
@@ -909,6 +959,11 @@ export const register: Register = (on, options) => {
       stopCheckTimer = undefined
       stopCacheTimer?.()
       stopCacheTimer = undefined
+      stopLiveTimer?.()
+      stopLiveTimer = undefined
+      liveLock.stopped = true
+      if (liveLock.file) await $.fs.remove(liveLock.file).catch(() => undefined)
+      liveLock.file = ''
     }
     // The process goes on in another conversation, whose first request may find no fill: no compaction.
     if (e.reason === 'clear' || e.reason === 'resume') await update($, usage, x => ({ ...normalize(DEFAULT_USAGE, x), hasFill: false }))
@@ -962,6 +1017,27 @@ export const register: Register = (on, options) => {
   // Opened at session.start the pane is unasked, so a terminal under 144 columns (110 once opened by hand)
   // leaves it waiting undrawn. A prompt the person enters counts as asked: seat the waiting pane then, at any
   // width (docked when fullscreen, else inline). A pane the person closed is not listed and stays closed.
+  // A typed /model or /effort shows at once, not at the next request.
+  on('command.run', { command: 'effort' }, async ($, e, next) => {
+    const done = await next(e)
+    const effort = effortArg(e.args, done.text)
+    if (effort) await update($, main, m => ({ ...normalize(DEFAULT_MAIN, m), effort, isEffortSeed: false }))
+    return done
+  })
+  on('command.run', { command: 'model' }, async ($, e, next) => {
+    const done = await next(e)
+    const model = await $.session.model().catch(() => '')
+    if (typeof model !== 'string' || !model) return done
+    let isNewModel = false
+    await update($, main, m => {
+      const x = normalize(DEFAULT_MAIN, m)
+      isNewModel = x.model !== model
+      return { ...x, model }
+    })
+    if (isNewModel) await update($, usage, x => forgetCompactRead(normalize(DEFAULT_USAGE, x)))
+    return done
+  })
+
   on('prompt.submit', async ($, e, next) => {
     if (cfg.openOnStart) {
       const waiting = (await $.ui.panes().catch(() => [])).some(p => p.id === PANE && !p.isPlaced)
@@ -1017,7 +1093,7 @@ export const register: Register = (on, options) => {
       await update($, main, m => {
         const x = normalize(DEFAULT_MAIN, m)
         isNewModel = x.model !== '' && x.model !== e.model
-        return { ...x, model: e.model, effort: String(e.effort ?? x.effort), steps: x.steps + 1 }
+        return { ...x, model: e.model, effort: String(e.effort ?? x.effort), isEffortSeed: false, steps: x.steps + 1 }
       })
       if (isNewModel) await update($, usage, x => forgetCompactRead(normalize(DEFAULT_USAGE, x)))
       // Under the built-in guard session.compact never runs here. A request that finds the context

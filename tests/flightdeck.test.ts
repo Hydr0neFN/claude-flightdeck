@@ -4,6 +4,7 @@ import type { Plugin, TestBody } from 'claude-code/testing'
 
 import {
   feedLabel,
+  effortArg,
   DEFAULT_ARCHITECT,
   DEFAULT_GATE,
   DEFAULT_TURN,
@@ -4640,4 +4641,50 @@ test('an idle main shows how long its prompt cache lasts, then cold; a running o
   const cold = await $.ui.mount({ ...pane(64), surface: 'terminal' })
   expect(await cold.find({ text: /^cold$/ })).toBeDefined()
   await cold.unmount()
+})
+
+test('the live state file: written on a change, rewritten every 30 s, follows a typed /effort, removed at the end', async ($, on) => {
+  const clock = mock.clock(on)
+  on('ui.status', () => ({ value: undefined }))
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.end', (_$, e) => ({ ...e, sessionId: 'sid-1' }) as never)
+  on('session.measure', (_$, e) => ({ changed: e.changed }))
+  on('command.register', () => ({ value: { command: 'flightdeck' } }))
+  on('command.run', () => ({ text: '' }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true as const } }))
+  on('session.id', () => ({ value: 'sid-1' }))
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('settings.read', () => ({ value: { effortLevel: 'medium' } as never }))
+  on('env.get', (_$, e) => ({ value: e.name === 'CLAUDE_CONFIG_DIR' ? '/cfg' : undefined }) as never)
+  const writes: { path: string; data: string }[] = []
+  const moved: string[] = []
+  const removed: string[] = []
+  on('fs.write', (_$, e) => { writes.push({ path: e.path, data: String(e.text) }); return { value: undefined } as never })
+  on('fs.rename', (_$, e) => { moved.push(e.to); return { value: undefined } as never })
+  on('fs.remove', (_$, e) => { removed.push(e.path); return { value: undefined } as never })
+  compactHost(on, { window: () => 1_000_000, compact: 400_000 })
+  await $.session.start({ cwd: '/work', surface: 'terminal', isInteractive: true })
+  await clock.advance(1_000)
+  expect(writes.length).toBe(1)
+  expect(moved[0]).toBe('/cfg/state/flightdeck/sid-1.json')
+  const first = JSON.parse(writes[0]!.data)
+  expect(first.model).toBe('claude-opus-5-5')
+  expect(first.effort).toBe('') // the settings' level is not known to be the session's
+  expect(first.tokens).toBe(null) // only an estimate so far
+  await clock.advance(5_000)
+  expect(writes.length).toBe(1)
+  expect(effortArg('high', 'Invalid argument: high')).toBe('')
+  expect(effortArg(' High ', 'Set effort level to high')).toBe('high')
+  expect(effortArg('auto')).toBe('')
+  await $.command.run({ command: 'effort', args: 'high' } as never)
+  await $.session.measure({ context: { window: 1_000_000, tokens: 100_000, percent: 10 }, rateLimits: [], changed: ['context'] })
+  await clock.advance(1_000)
+  const next = JSON.parse(writes.at(-1)!.data)
+  expect(next.effort).toBe('high')
+  expect(next.tokens).toBe(100_000)
+  const n = writes.length
+  await clock.advance(31_000)
+  expect(writes.length).toBe(n + 1)
+  await $.session.end({ reason: 'other' } as never)
+  expect(removed).toEqual(['/cfg/state/flightdeck/sid-1.json'])
 })

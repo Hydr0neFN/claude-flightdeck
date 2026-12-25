@@ -113,7 +113,7 @@ Flightdeck only watches. Every hook passes its event on unchanged: it never deni
 | the context breakdown `/context` shows (its categories, memory-file paths, MCP tools, agents and skills), estimated locally once per model; it keeps only the compaction window from it | `$.session.usage({ breakdown: 'summary' })` |
 | advisor tool calls in the assistant's responses (their content is encrypted) | `session.append` |
 
-What it keeps: short summaries (a tool name plus a path or command, with credentials masked) in session state, which ends with the session. It makes **no** network requests and calls no model. Its only processes are local read-only python probes: they read the consult run files and locks, the farmer job dirs and handoffs, and the agy conversation store, and write nothing. It stores nothing across sessions. `claude plugin validate .` prints exactly what it hooks and calls.
+What it keeps: short summaries (a tool name plus a path or command, with credentials masked) in session state, which ends with the session. It makes **no** network requests and calls no model. Its only processes are local read-only python probes: they read the consult run files and locks, the farmer job dirs and handoffs, and the agy conversation store, and write nothing. It writes one file, `<config dir>/state/flightdeck/<session id>.json`: the model, effort, context tokens, cache time and running flag of this session (no text, no paths), for other local programs such as agent-mesh. The file goes away when the session ends. It stores nothing else outside the session. `claude plugin validate .` prints exactly what it hooks and calls.
 
 ## What is inferred, not measured
 

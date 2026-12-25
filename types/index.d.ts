@@ -8,6 +8,8 @@ export type Verdict = 'rule' | 'ask' | 'cleared' | 'deny'
 export type Main = {
   model: string
   effort: string
+  /** `effort` is only the settings' value: no request or /effort has shown the session's own yet. */
+  isEffortSeed?: boolean
   mode: string
   steps: number
   isRunning: boolean
@@ -50,6 +52,24 @@ export type Usage = {
   cacheTtl?: number | null
   /** The label the pane drew last, so the timer writes (and redraws) only when it changes. */
   cacheText?: string
+}
+
+/** The main loop's live values as another local program reads them: `<config dir>/state/flightdeck/<session id>.json`. */
+export type LiveState = {
+  v: 1
+  session_id: string
+  /** When it was written; rewritten at least every 30 s while the session lives, so an old one means a dead session. */
+  at: number
+  model: string
+  effort: string
+  /** The context as a response counted it; null when unknown or only estimated. After a compaction it can be the
+   *  old count until the next response: `cache_at` is then older than the compaction, or null. */
+  tokens: number | null
+  window: number
+  /** Start of the last answered main-loop request (ms), and the prompt cache's lifetime in SECONDS. */
+  cache_at: number | null
+  cache_ttl: number | null
+  running: boolean
 }
 
 export type Consult = { id: string; at: number; endAt: number | null; moment: Moment; via: string }
