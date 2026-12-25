@@ -21,6 +21,7 @@ import type {
   Job,
   JobTokens,
   Layout,
+  LiveState,
   LogLine,
   Loop,
   Main,
@@ -763,6 +764,27 @@ export const noteCache = (u: Usage, s: CacheUsage, at: number): Usage => {
   const ttl = (s.ephemeral_1h_input_tokens ?? 0) > 0 ? 3_600_000 : (s.ephemeral_5m_input_tokens ?? 0) > 0 ? 300_000 : (u.cacheTtl ?? null)
   if (ttl === null || (s.cache_read_input_tokens ?? 0) + (s.cache_creation_input_tokens ?? 0) <= 0) return u
   return { ...u, cacheAt: at, cacheTtl: ttl }
+}
+
+/** The main loop's values for other local programs (types: LiveState). */
+export const liveState = (m: Main, u: Usage, sid: string, at: number): LiveState => ({
+  v: 1,
+  session_id: sid,
+  at,
+  model: m.model,
+  effort: m.effort,
+  tokens: u.isFillEstimate ? null : u.tokens,
+  window: u.window,
+  cache_at: u.cacheAt ?? null,
+  cache_ttl: u.cacheTtl ? Math.round(u.cacheTtl / 1000) : null,
+  running: m.isRunning,
+})
+
+const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
+/** The level a typed `/effort <level>` names, else ''. */
+export const effortArg = (args: string): string => {
+  const a = args.trim().toLowerCase()
+  return EFFORT_LEVELS.includes(a) ? a : ''
 }
 
 /** `hot 42m` (whole minutes left, `<1m` in the last one) or `cold`; null when the cache is unknown. */

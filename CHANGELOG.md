@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Flightdeck writes its live main-loop values (model, effort, context tokens, cache start and lifetime, running) to `<config dir>/state/flightdeck/<session id>.json` when they change and at least every 30 s. agent-mesh reads it for the phone. The file is removed when the session ends.
+- A typed `/model` or `/effort <level>` shows in the pane at once. Before, it showed at the next request.
 - The main card and the mini header show the prompt cache of an idle session: `hot 42m` (time left) or `cold` (the next message writes the whole context again). The lifetime comes from the kind of cache the responses wrote (5 minutes or 1 hour) and restarts with each main-loop request. No label while main runs, right after a compaction, or when the lifetime is unknown (a resumed session before its first response).
 - A live agy worker shows its real model (`Helium medium`). The job probe reads `model` from the job's `heartbeat.json`, found by job id or by the call's name and start time. The DB guess from the step text now takes only `gemini-`, `claude-` or `gpt-` ids, so a junk string no longer shows as the model.
 - A `/resume`, `/clear`, `/branch` or rewind fills the pane at once. The new `session.load` hook, after the engine binds the new session, reads the host's fill (or the local estimate on an empty session), the model, effort and mode, and runs the feed, consult, jobs, mesh and checkpoint polls for the new session id. Before, the pane stayed empty until the next prompt. The compaction count is not read: the engine gives no marker for it. Not tested end to end: the test kit cannot bind a session, so the test covers only a refused swap.
