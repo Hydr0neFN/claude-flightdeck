@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A farmer job on the Gemini macOS app (backend `gemapp:helium-medium`) shows as `gemapp Helium medium`, and as `gemapp` on a narrow card. The app has its own quota, so it does not read like an `agy` worker.
 - New `messages` panel: the time and first line of each message the main loop wrote, newest first. Press a row to scroll the conversation to that message. Press the header to fold the panel. A resumed session fills it from the transcript. It is in the default `panels`; a `panels` option you set yourself needs `messages` added.
 - Flightdeck writes its live main-loop values (model, effort, context tokens, cache start and lifetime, running) to `<config dir>/state/flightdeck/<session id>.json` when they change and at least every 30 s. agent-mesh reads it for the phone. The file is removed when the session ends.
 - A typed `/model` or `/effort <level>` shows in the pane at once. Before, it showed at the next request.

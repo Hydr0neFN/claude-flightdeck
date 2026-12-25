@@ -295,6 +295,7 @@ export const shortWorker = (backend: string): string => {
   if (!b) return ''
   const model = b.includes(':') ? b.slice(b.indexOf(':') + 1) : b
   const id = (model.split('/').pop() ?? model).toLowerCase()
+  if (/^gemapp:/i.test(b)) return 'gemapp'
   if (id === 'paid-flash' || /deepseek/.test(id)) return 'DS Flash'
   if (/claude-/.test(id)) return prettyModel(id)
   // A Gemini with a codename goes by it (`gemini-helium-high` → `Helium`, `gemini-4-argon-high` → `Argon`).
@@ -314,7 +315,7 @@ const EFFORT_SUFFIX = /-(low|medium|high|xhigh|max)$/
 /**
  * A worker as a job line says it, naming the effort too: `agy:gemini-helium-xhigh` →
  * `Helium xhigh`, `agy:claude-sonnet-5-5-high` → `agy Sonnet high`, `azure:gpt-6.1-sol` → `sol`.
- * Anything else is `shortWorker`'s name.
+ * `gemapp:helium-medium` → `gemapp Helium medium`. Anything else is `shortWorker`'s name.
  */
 export const workerDisplay = (backend: string): string => {
   const b = backend.trim()
@@ -332,6 +333,8 @@ export const workerDisplay = (backend: string): string => {
     const num = /^gemini-(\d+(?:\.\d+)?)/.exec(id)?.[1]
     if (num) return `agy Gemini ${num}${effort ? ` ${effort}` : ''}`
   }
+  // The Gemini macOS app has its own quota, so it must not read like an agy worker: `gemapp Helium medium`.
+  if (prov === 'gemapp') return `gemapp ${cap(id.replace(EFFORT_SUFFIX, ''))}${effort ? ` ${effort}` : ''}`
   if (prov === 'azure') {
     const code = /-([a-z]+)$/.exec(id)?.[1]
     if (code && !/^(low|medium|high|xhigh|max|free)$/.test(code)) return code
