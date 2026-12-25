@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A farmer job on the Gemini macOS app (backend `gemapp:helium-medium`) shows as `gemapp Helium medium`, and as `gemapp` on a narrow card. The app has its own quota, so it does not read like an `agy` worker.
 - Flightdeck writes its live main-loop values (model, effort, context tokens, cache start and lifetime, running) to `<config dir>/state/flightdeck/<session id>.json` when they change and at least every 30 s. agent-mesh reads it for the phone. The file is removed when the session ends.
 - A typed `/model` or `/effort <level>` shows in the pane at once. Before, it showed at the next request.
 - The main card and the mini header show the prompt cache of an idle session: `hot 42m` (time left) or `cold` (the next message writes the whole context again). The lifetime comes from the kind of cache the responses wrote (5 minutes or 1 hour) and restarts with each main-loop request. No label while main runs, right after a compaction, or when the lifetime is unknown (a resumed session before its first response).
