@@ -8,6 +8,8 @@ export type Verdict = 'rule' | 'ask' | 'cleared' | 'deny'
 export type Main = {
   model: string
   effort: string
+  /** `effort` is only the settings' value: no request or /effort has shown the session's own yet. */
+  isEffortSeed?: boolean
   mode: string
   steps: number
   isRunning: boolean
@@ -60,7 +62,8 @@ export type LiveState = {
   at: number
   model: string
   effort: string
-  /** The context as a response counted it; null when unknown, only estimated, or just compacted. */
+  /** The context as a response counted it; null when unknown or only estimated. After a compaction it can be the
+   *  old count until the next response: `cache_at` is then older than the compaction, or null. */
   tokens: number | null
   window: number
   /** Start of the last answered main-loop request (ms), and the prompt cache's lifetime in SECONDS. */

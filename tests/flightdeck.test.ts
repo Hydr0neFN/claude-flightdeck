@@ -4,6 +4,7 @@ import type { Plugin, TestBody } from 'claude-code/testing'
 
 import {
   feedLabel,
+  effortArg,
   DEFAULT_ARCHITECT,
   DEFAULT_GATE,
   DEFAULT_TURN,
@@ -4646,7 +4647,7 @@ test('the live state file: written on a change, rewritten every 30 s, follows a 
   const clock = mock.clock(on)
   on('ui.status', () => ({ value: undefined }))
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
-  on('session.end', (_$, e) => ({ sessionId: 'sid-1', ...e }) as never)
+  on('session.end', (_$, e) => ({ ...e, sessionId: 'sid-1' }) as never)
   on('session.measure', (_$, e) => ({ changed: e.changed }))
   on('command.register', () => ({ value: { command: 'flightdeck' } }))
   on('command.run', () => ({ text: '' }) as never)
@@ -4668,10 +4669,13 @@ test('the live state file: written on a change, rewritten every 30 s, follows a 
   expect(moved[0]).toBe('/cfg/state/flightdeck/sid-1.json')
   const first = JSON.parse(writes[0]!.data)
   expect(first.model).toBe('claude-opus-5-5')
-  expect(first.effort).toBe('medium')
+  expect(first.effort).toBe('') // the settings' level is not known to be the session's
   expect(first.tokens).toBe(null) // only an estimate so far
   await clock.advance(5_000)
   expect(writes.length).toBe(1)
+  expect(effortArg('high', 'Invalid argument: high')).toBe('')
+  expect(effortArg(' High ', 'Set effort level to high')).toBe('high')
+  expect(effortArg('auto')).toBe('')
   await $.command.run({ command: 'effort', args: 'high' } as never)
   await $.session.measure({ context: { window: 1_000_000, tokens: 100_000, percent: 10 }, rateLimits: [], changed: ['context'] })
   await clock.advance(1_000)

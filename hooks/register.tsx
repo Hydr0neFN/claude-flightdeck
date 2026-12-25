@@ -445,6 +445,7 @@ async function seedResumed($: EngineInterface, u: Parameters<typeof noteUsage>[1
       ...m,
       model: m.model || (typeof model === 'string' ? model : ''),
       effort: m.effort || (typeof effort === 'string' ? effort : ''),
+      isEffortSeed: m.effort === '' || m.isEffortSeed === true,
       mode: m.mode || mode,
     }
   })
@@ -675,12 +676,15 @@ async function writeLive($: EngineInterface, lock: LiveLock) {
     const s = liveState(normalize(DEFAULT_MAIN, m), u, sid, now)
     const text = JSON.stringify({ ...s, at: 0 })
     if (text === lock.last && now - lock.at < LIVE_REWRITE_MS) return
-    const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
+    // USERPROFILE first: on Windows a shell can set another HOME, and readers use the profile.
+    const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
     const dir = (await $.env.get('CLAUDE_CONFIG_DIR')) || (home ? `${home}/.claude` : '')
     if (!dir) return
     const file = `${dir}/state/flightdeck/${sid}.json`
     await $.fs.write(`${file}.tmp`, JSON.stringify(s))
     await $.fs.rename(`${file}.tmp`, file)
+    // The session ended during the write: nothing may stay behind.
+    if (lock.stopped) return void (await $.fs.remove(file).catch(() => undefined))
     if (lock.file && lock.file !== file) await $.fs.remove(lock.file).catch(() => undefined)
     lock.last = text
     lock.at = now
@@ -1016,14 +1020,21 @@ export const register: Register = (on, options) => {
   // A typed /model or /effort shows at once, not at the next request.
   on('command.run', { command: 'effort' }, async ($, e, next) => {
     const done = await next(e)
-    const effort = effortArg(e.args)
-    if (effort) await update($, main, m => ({ ...normalize(DEFAULT_MAIN, m), effort }))
+    const effort = effortArg(e.args, done.text)
+    if (effort) await update($, main, m => ({ ...normalize(DEFAULT_MAIN, m), effort, isEffortSeed: false }))
     return done
   })
   on('command.run', { command: 'model' }, async ($, e, next) => {
     const done = await next(e)
     const model = await $.session.model().catch(() => '')
-    if (typeof model === 'string' && model) await update($, main, m => ({ ...normalize(DEFAULT_MAIN, m), model }))
+    if (typeof model !== 'string' || !model) return done
+    let isNewModel = false
+    await update($, main, m => {
+      const x = normalize(DEFAULT_MAIN, m)
+      isNewModel = x.model !== model
+      return { ...x, model }
+    })
+    if (isNewModel) await update($, usage, x => forgetCompactRead(normalize(DEFAULT_USAGE, x)))
     return done
   })
 
@@ -1082,7 +1093,7 @@ export const register: Register = (on, options) => {
       await update($, main, m => {
         const x = normalize(DEFAULT_MAIN, m)
         isNewModel = x.model !== '' && x.model !== e.model
-        return { ...x, model: e.model, effort: String(e.effort ?? x.effort), steps: x.steps + 1 }
+        return { ...x, model: e.model, effort: String(e.effort ?? x.effort), isEffortSeed: false, steps: x.steps + 1 }
       })
       if (isNewModel) await update($, usage, x => forgetCompactRead(normalize(DEFAULT_USAGE, x)))
       // Under the built-in guard session.compact never runs here. A request that finds the context

@@ -772,7 +772,7 @@ export const liveState = (m: Main, u: Usage, sid: string, at: number): LiveState
   session_id: sid,
   at,
   model: m.model,
-  effort: m.effort,
+  effort: m.isEffortSeed ? '' : m.effort,
   tokens: u.isFillEstimate ? null : u.tokens,
   window: u.window,
   cache_at: u.cacheAt ?? null,
@@ -781,9 +781,10 @@ export const liveState = (m: Main, u: Usage, sid: string, at: number): LiveState
 })
 
 const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max']
-/** The level a typed `/effort <level>` names, else ''. */
-export const effortArg = (args: string): string => {
+/** The level a typed `/effort <level>` set, else ''. `text` is what the command printed: a refusal sets nothing. */
+export const effortArg = (args: string, text = ''): string => {
   const a = args.trim().toLowerCase()
+  if (text && (!/^set effort/i.test(text.trim()) || text.includes('CLAUDE_CODE_EFFORT_LEVEL'))) return ''
   return EFFORT_LEVELS.includes(a) ? a : ''
 }
 
