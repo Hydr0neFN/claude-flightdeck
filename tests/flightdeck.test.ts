@@ -131,6 +131,10 @@ import {
   MESH_PY,
   SAID_MAX,
   addSaid,
+  capSaid,
+  isReport,
+  isSitrepRow,
+  markSitrep,
   cutCells,
   parseSaidTimes,
   saidLine,
@@ -4759,6 +4763,10 @@ test('the messages panel lists what main said, folds, and says so when a jump is
   await writes($, 'u2', '第二個回覆')
   await writes($, 'u3', 'from a subagent', 'agent-1')
   const ui = await $.ui.mount({ ...pane(40), surface: 'terminal' })
+  // No turn has ended, so there is no sitrep yet; the switch lists everything.
+  expect(await ui.find({ text: /sitreps · 0/ })).toBeDefined()
+  expect(await ui.find({ text: /First answer/ })).toBeUndefined()
+  await ui.press({ key: 'messages-all' })
   expect(await ui.find({ text: /messages · 2 · last \d\d:\d\d/ })).toBeDefined()
   expect(await ui.find({ text: /\d\d:\d\d {2}First answer/ })).toBeDefined()
   expect(await ui.find({ text: /第二個回覆/ })).toBeDefined()
@@ -4777,6 +4785,7 @@ test('older messages are a page away', MESSAGES_PANELS, async ($, on) => {
   engine(on)
   for (let i = 1; i <= 12; i += 1) await writes($, `p${i}`, `answer number ${i}.`)
   const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
+  await ui.press({ key: 'messages-all' })
   expect(await ui.find({ text: /number 12\./ })).toBeDefined()
   expect(await ui.find({ text: /number 2\./ })).toBeUndefined()
   await ui.press({ key: 'messages-older' })
@@ -4784,4 +4793,77 @@ test('older messages are a page away', MESSAGES_PANELS, async ($, on) => {
   await ui.press({ key: 'messages-newer' })
   expect(await ui.find({ text: /number 12\./ })).toBeDefined()
   await ui.unmount()
+})
+
+const RESULT = 'All tests pass on the Mac and on Linux. '.repeat(6)
+
+test('a report has 200 cells of text; a wait note, an ack and upkeep lines are none', () => {
+  expect(isReport('Merged.\n\n- ' + RESULT)).toBe(true)
+  expect(isReport('測'.repeat(100))).toBe(true)
+  expect(isReport('測'.repeat(99))).toBe(false)
+  expect(isReport('Still waiting for the review.\n\nI go on when it is back.')).toBe(false)
+  expect(isReport('HANDOFF: /work/.handoffs/' + 'x'.repeat(300))).toBe(false)
+  expect(isReport('')).toBe(false)
+  expect(saidLine('HANDOFF: /work/h.md\n\nPR 7 is merged.')).toBe('PR 7 is merged.')
+  expect(saidLine('HANDOFF: /work/h.md')).toBe('HANDOFF: /work/h.md')
+})
+
+test('the turn end marks its last message, never one from an earlier turn', () => {
+  const list = [{ id: 'a', at: 10, text: 'looking' }, { id: 'b', at: 20, text: 'Merged.' }]
+  expect(markSitrep(list, 'Merged.\n' + RESULT, 5).map(s => s.isSitrep === true)).toEqual([false, true])
+  expect(markSitrep(list, 'Merged.\n' + RESULT, 30)).toEqual(list)
+  expect(markSitrep(list, 'ok', 5)).toEqual(list)
+})
+
+test('a resumed transcript marks the texts that ended a turn', () => {
+  const say = (text: string, toolUses: unknown[] = []) => ({ role: 'assistant', text, toolUses })
+  const rows = [say('Reading\n' + RESULT), say('', [{}]), { role: 'user', text: '', toolResults: [{}] }, say('Fixed.\n' + RESULT), { role: 'user', text: 'next' }, say('One\n' + RESULT, [{}])]
+  expect(rows.map((_, i) => isSitrepRow(rows, i))).toEqual([false, false, false, true, false, false])
+})
+
+test('chatter leaves the capped list before a sitrep does', () => {
+  const list = Array.from({ length: SAID_MAX + 3 }, (_, i) => ({ id: `m${i}`, at: i, text: 't', ...(i === 0 ? { isSitrep: true } : {}) }))
+  const kept = capSaid(list)
+  expect(kept.length).toBe(SAID_MAX)
+  expect(kept[0]?.id).toBe('m0')
+  expect(kept[1]?.id).toBe('m4')
+})
+
+test('a finished turn puts its report in the sitreps, without the notes before it', MESSAGES_PANELS, async ($, on) => {
+  const clock = engine(on)
+  await clock.advance(JOBS_NOW)
+  const turnOf = async (id: string, note: string, answer: string) => {
+    await $.turn.start({ text: 'go', turnId: id })
+    await clock.advance(1_000)
+    await writes($, `${id}-note`, note)
+    await writes($, `${id}-end`, answer)
+    await $.turn.complete({ answer, durationMs: 1_000, isAborted: false, turnId: id, reason: 'answer' })
+  }
+  await turnOf('T1', 'Reading the code first.', 'PR 7 is merged.\n\n- ' + RESULT)
+  await turnOf('T2', 'Starting the review.', 'Waiting for the review.')
+  const ui = await $.ui.mount({ ...pane(40), surface: 'terminal' })
+  expect(await ui.find({ text: /sitreps · 1 · last/ })).toBeDefined()
+  expect(await ui.find({ text: /PR 7 is merged/ })).toBeDefined()
+  expect(await ui.find({ text: /Reading the code|Starting the review|Waiting for/ })).toBeUndefined()
+  expect(spillsOf(await ui.drawn(), 40)).toEqual([])
+  await ui.press({ key: 'messages-all' })
+  expect(await ui.find({ text: /messages · 4/ })).toBeDefined()
+  expect(await ui.find({ text: /Waiting for the review/ })).toBeDefined()
+  await ui.press({ key: 'messages-all' })
+  expect(await ui.find({ text: /sitreps · 1/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a pin at the start lists a short message, also in the middle of a turn', MESSAGES_PANELS, async ($, on) => {
+  await engine(on).advance(JOBS_NOW)
+  await $.turn.start({ text: 'go', turnId: 'P1' })
+  await writes($, 'p-note', 'Reading the code.')
+  await writes($, 'p-pin', '📌 **The backup fails since September.**')
+  await writes($, 'p-late', 'I go on with the 📌 list.')
+  const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
+  expect(await ui.find({ text: /sitreps · 1 · last/ })).toBeDefined()
+  expect(await ui.find({ text: /\d\d:\d\d {2}The backup fails since September/ })).toBeDefined()
+  expect(await ui.find({ text: /Reading the code|I go on/ })).toBeUndefined()
+  await ui.unmount()
+  expect(isSitrepRow([{ role: 'assistant', text: '📌 Found it.', toolUses: [{}] }], 0)).toBe(true)
 })

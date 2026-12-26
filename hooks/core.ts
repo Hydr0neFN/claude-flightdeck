@@ -1216,9 +1216,12 @@ export const cutCells = (s: string, n: number) => {
 
 /** The first line of a reply that says something, without its markdown marks; '' when there is none. */
 export const saidLine = (text: string) => {
-  for (const raw of text.split('\n')) {
+  const lines = text.split('\n')
+  const work = lines.filter(l => !UPKEEP.test(l))
+  for (const raw of [...work, ...lines]) {
     if (/^\s*(```|~~~)/.test(raw)) continue
     const one = raw
+      .replace(/^\s*📌\s*/u, '')
       .replace(/^\s*(#{1,6}\s+|>\s*|[-*+]\s+)+/, '')
       .replace(/\*\*|`/g, '')
       .replace(/\s+/g, ' ')
@@ -1228,12 +1231,56 @@ export const saidLine = (text: string) => {
   return ''
 }
 
+/** A line about the session's own upkeep (a handoff path, a compact notice, a wording fix), not about the work. */
+const UPKEEP = /^\s*(HANDOFF:|改寫：)|compact.{0,40}(已啟動|已排|排好|armed|請勿輸入)|壓縮程式已就緒/
+
+/** Main marks an important result itself by a pin at the start of the message: listed at any length, also in the middle of a turn. */
+export const isTagged = (text: string) => /^\s*📌/u.test(text)
+
+const REPORT_CELLS = 200
+
+/**
+ * Whether an answer that ended a turn reads as a report: 200 cells of text or more, upkeep lines left out. The length
+ * was measured on 240 labelled replies of past sessions: a shorter limit lets wait notes in, a longer one drops results.
+ */
+export const isReport = (answer: string) =>
+  isTagged(answer) ||
+  answer
+    .split('\n')
+    .filter(l => /[\p{L}\p{N}]/u.test(l) && !UPKEEP.test(l))
+    .reduce((n, l) => [...l].reduce((sum, c) => sum + (isWide(c) ? 2 : 1), n), 0) >= REPORT_CELLS
+
 export const normalizeSaid = (stored: unknown): Said[] =>
   listOf<Record<string, unknown>>(stored)
     .filter(x => isObject(x) && typeof x.id === 'string' && x.id !== '')
-    .map(x => ({ id: String(x.id), at: typeof x.at === 'number' ? x.at : 0, text: String(x.text ?? '') }))
+    .map(x => ({ id: String(x.id), at: typeof x.at === 'number' ? x.at : 0, text: String(x.text ?? ''), ...(x.isSitrep === true ? { isSitrep: true } : {}) }))
 
-export const addSaid = (list: Said[], s: Said): Said[] => (s.text === '' || list.some(x => x.id === s.id) ? list : [...list, s].slice(-SAID_MAX))
+/** The list within its cap: the oldest rows that are no sitrep go first, so chatter cannot push a sitrep out. */
+export const capSaid = (list: Said[]): Said[] => {
+  let over = list.length - SAID_MAX
+  if (over <= 0) return list
+  const kept = list.filter(s => s.isSitrep || over-- <= 0)
+  return kept.slice(-SAID_MAX)
+}
+
+/** Marks the newest row written since `since` as the turn's sitrep, when the turn's answer is a report. */
+export const markSitrep = (list: Said[], answer: string, since: number): Said[] => {
+  const last = list[list.length - 1]
+  if (!last || last.at < since || !isReport(answer)) return list
+  return [...list.slice(0, -1), { ...last, isSitrep: true }]
+}
+
+/** Whether row `i` of the engine's messages ended its turn with a report: no tool call in it, and the person's next prompt (or nothing) after it. */
+export const isSitrepRow = (rows: readonly { role: string; text: string; toolUses?: readonly unknown[]; toolResults?: readonly unknown[] }[], i: number) => {
+  const r = rows[i]
+  const next = rows[i + 1]
+  if (r?.role === 'assistant' && isTagged(r.text)) return true
+  if (!r || r.role !== 'assistant' || (r.toolUses?.length ?? 0) > 0) return false
+  if (next && (next.role !== 'user' || (next.toolResults?.length ?? 0) > 0)) return false
+  return isReport(r.text)
+}
+
+export const addSaid = (list: Said[], s: Said): Said[] => (s.text === '' || list.some(x => x.id === s.id) ? list : capSaid([...list, s]))
 
 /** `16:02` today, `12/24 16:02` on another day, `--:--` when unknown. */
 export const saidTime = (at: number, now: number) => {

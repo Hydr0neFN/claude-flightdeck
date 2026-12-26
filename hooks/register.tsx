@@ -6,6 +6,10 @@ import {
   AGY_SHOW_MS,
   SAID_MAX,
   addSaid,
+  capSaid,
+  isSitrepRow,
+  isTagged,
+  markSitrep,
   cutCells,
   normalizeSaid,
   parseSaidTimes,
@@ -651,10 +655,10 @@ async function seedSaid($: EngineInterface) {
   const rows = await $.session.messages({ last: 4096 }).catch(() => [])
   if (!Array.isArray(rows)) return
   const seeds: Said[] = []
-  for (const r of rows) {
+  rows.forEach((r, i) => {
     const text = r.role === 'assistant' ? saidLine(r.text) : ''
-    if (r.uuid && text) seeds.push({ id: r.uuid, at: 0, text })
-  }
+    if (r.uuid && text) seeds.push({ id: r.uuid, at: 0, text, ...(isSitrepRow(rows, i) ? { isSitrep: true } : {}) })
+  })
   if (seeds.length === 0) return
   let times = new Map<string, number>()
   const info = await $.session.info().catch(() => null)
@@ -676,7 +680,7 @@ async function seedSaid($: EngineInterface) {
     const first = old.findIndex(s => ids.has(s.id))
     const before = first < 0 ? [] : old.slice(0, first)
     const after = old.slice(Math.max(0, first)).filter(s => !ids.has(s.id))
-    return [...before, ...filled, ...after].slice(-SAID_MAX)
+    return capSaid([...before, ...filled, ...after])
   })
 }
 
@@ -1386,7 +1390,7 @@ export const register: Register = (on, options) => {
       const text = cfg.panels.includes('messages') ? saidLine(words) : ''
       if (text) {
         const at = await $.clock.now()
-        await update($, said, x => addSaid(normalizeSaid(x), { id: e.uuid, at, text }))
+        await update($, said, x => addSaid(normalizeSaid(x), { id: e.uuid, at, text, ...(isTagged(words) ? { isSitrep: true } : {}) }))
       }
       const a = await getArchitect($)
       // Consults this row opened: their result may be in the same row, after the stale read above.
@@ -1473,6 +1477,7 @@ export const register: Register = (on, options) => {
         reason: e.reason,
       })
       await update($, receipt, () => r)
+      if (e.reason === 'answer' && cfg.panels.includes('messages')) await update($, said, x => markSitrep(normalizeSaid(x), e.answer ?? '', t.startedAt))
       await update($, main, m => ({ ...normalize(DEFAULT_MAIN, m), isRunning: false }))
       await refreshStatus($, cfg)
       return done
@@ -2131,7 +2136,7 @@ export const register: Register = (on, options) => {
     // ---- work: one live tree of who is doing what (rules 3-6). Every row is recomputed from the
     // pane size on each render: nothing about the layout is cached.
     const workHas = (p: Panel) => panels.includes(p)
-    const saidShown = saidPage(messages, v.messagesPage ?? 0, bodyRows)
+    const saidShown = saidPage(v.messagesAll ? messages : messages.filter(s => s.isSitrep), v.messagesPage ?? 0, bodyRows)
     const workRailRows = panels.reduce((n, p, i) => {
       const prev = panels[i - 1]
       if (i === 0 || p === 'agents' || prev === 'agents' || p === 'consult' || prev === 'consult' || p === 'log' || p === 'loops' || prev === 'loops' || p === 'messages' || prev === 'messages') return n
@@ -2648,20 +2653,31 @@ export const register: Register = (on, options) => {
     const colorOf = (l: LogLine) =>
       l.kind === 'error' ? C.warn : l.kind === 'consult' ? C.arch : l.who === 'main' ? C.main : l.who === 'gate' ? C.gate : l.who === 'you' ? C.text : C.agent
     // Below 40 columns a line keeps its minute, not its second, and a shorter name.
-    // ---- messages: when main said what; a press scrolls the conversation there
+    // ---- messages: main's sitreps, or all it said; a press scrolls the conversation there
     const turnPage = (page: number) => () => update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), messagesPage: page }))
     const messagesPanel = (w: number) => {
       const isFolded = v.messagesFolded === true
-      const last = messages[messages.length - 1]
-      const head = `${isFolded ? '▸' : '▾'} messages · ${messages.length}${last ? ` · last ${saidTime(last.at, now)}` : ''}`
+      const isAll = v.messagesAll === true
+      const listed = isAll ? messages : messages.filter(s => s.isSitrep)
+      const last = listed[listed.length - 1]
+      const other = isAll ? 'sitreps' : 'all'
+      const head = `${isFolded ? '▸' : '▾'} ${isAll ? 'messages' : 'sitreps'} · ${listed.length}${last ? ` · last ${saidTime(last.at, now)}` : ''}`
       return (
         <Box flexDirection="column" width={w}>
-          <Button
-            key="messages-fold"
-            plain
-            label={cutCells(head, w)}
-            onPress={() => update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), messagesFolded: !isFolded, messagesPage: 0 }))}
-          />
+          <Box width={w} columnGap={2} overflow="hidden">
+            <Button
+              key="messages-fold"
+              plain
+              label={cutCells(head, w - other.length - 2)}
+              onPress={() => update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), messagesFolded: !isFolded, messagesPage: 0 }))}
+            />
+            <Button
+              key="messages-all"
+              plain
+              label={other}
+              onPress={() => update($, view, x => ({ ...normalize(DEFAULT_VIEW, x), messagesAll: !isAll, messagesFolded: false, messagesPage: 0 }))}
+            />
+          </Box>
           {isFolded
             ? null
             : saidShown.rows.map(s => (
