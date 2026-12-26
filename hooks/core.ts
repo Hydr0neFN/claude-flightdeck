@@ -1223,12 +1223,26 @@ const saidLines = (lines: string[], max: number): string[] => {
     const one = raw
       .replace(/^\s*📌\s*/u, '')
       .replace(/^\s*(#{1,6}\s+|>\s*|[-*+]\s+)+/, '')
+      .replace(/!?\[([^\]]*)\]\([^)\s]*(?:\s+"[^"]*")?\)/g, '$1')
       .replace(/\*\*|`/g, '')
       .replace(/\s+/g, ' ')
       .trim()
     if (/[\p{L}\p{N}]/u.test(one)) out.push([...one].slice(0, 200).join(''))
   }
   return out
+}
+
+const NOTE_MAX = 600
+
+/**
+ * What a transcript row says to the person. Claude Code files a progress note written before a tool call as a `thinking`
+ * block with text, and draws it as a message; the model's own reasoning has an empty one. A long block is a reasoning
+ * summary (an opt-in setting), so it is no note.
+ */
+export const saidWords = (content: readonly { type: string; text?: string; thinking?: string }[]) => {
+  const words = content.map(b => (b.type === 'text' ? (b.text ?? '') : '')).join('\n')
+  if (words.trim()) return words
+  return content.map(b => (b.type === 'thinking' && (b.thinking ?? '').length <= NOTE_MAX ? (b.thinking ?? '') : '')).join('\n').trim()
 }
 
 /** A reply as the messages panel keeps it: its first two lines that say something, upkeep lines only when there is nothing else; '' when there are none. */
@@ -1338,7 +1352,7 @@ export const saidPage = (list: Said[], page: number, rows: number) => {
   return { rows: shown, page: at, pages, gap: pages > 1 ? Math.max(0, room - 1 - shown.length * 2) : 0 }
 }
 
-/** Prints `{uuid: ms}` for the assistant rows in the last 16 MB of a transcript file. */
+/** Prints `{uuid: ms}` for the assistant rows in the last 16 MB of a transcript file, `{uuid: [ms, note]}` for a progress note. */
 export const SAID_PY = String.raw`import json, os, sys
 from datetime import datetime
 out = {}
@@ -1346,12 +1360,18 @@ try:
   with open(sys.argv[1], "rb") as f:
     f.seek(max(0, os.fstat(f.fileno()).st_size - 16000000))
     for line in f:
-      if b'"assistant"' not in line or b'"text"' not in line:
+      if b'"assistant"' not in line or (b'"text"' not in line and b'"thinking"' not in line):
         continue
       try:
         r = json.loads(line)
-        if r.get("type") == "assistant":
-          out[r["uuid"]] = int(datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp() * 1000)
+        if r.get("type") == "assistant" and not r.get("isSidechain"):
+          at = int(datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp() * 1000)
+          blocks = r["message"]["content"]
+          note = "\n".join(b.get("thinking") or "" for b in blocks if b.get("type") == "thinking").strip()
+          if any(b.get("type") == "text" for b in blocks):
+            out[r["uuid"]] = at
+          elif note and len(note) <= ${NOTE_MAX}:
+            out[r["uuid"]] = [at, note]
       except Exception:
         pass
 except OSError:
@@ -1360,14 +1380,36 @@ print(json.dumps(dict(list(out.items())[-2000:])))`
 
 export const saidProbe = (python: readonly string[], transcript: string): string[] => [...python, '-c', SAID_PY, transcript]
 
-/** `saidProbe` stdout as times by row id; empty when it is not JSON. */
-export const parseSaidTimes = (stdout: string): Map<string, number> => {
+/** `saidProbe` stdout as times by row id, and the progress notes in the order written; empty when it is not JSON. */
+export const parseSaidTimes = (stdout: string): { times: Map<string, number>; notes: Said[] } => {
+  const times = new Map<string, number>()
+  const notes: Said[] = []
   try {
     const raw: unknown = JSON.parse(stdout)
-    return new Map(Object.entries(isObject(raw) ? raw : {}).filter((x): x is [string, number] => typeof x[1] === 'number'))
+    for (const [id, x] of Object.entries(isObject(raw) ? raw : {})) {
+      if (typeof x === 'number') times.set(id, x)
+      else if (Array.isArray(x) && typeof x[0] === 'number' && typeof x[1] === 'string') {
+        const text = saidText(x[1])
+        if (text) notes.push({ id, at: x[0], text, ...(isTagged(x[1]) ? { isSitrep: true } : {}) })
+      }
+    }
   } catch {
-    return new Map()
+    // Not JSON: no times and no notes.
   }
+  return { times, notes }
+}
+
+/** The rows with the progress notes put in by time: none from before the first row, which a compaction or a clear dropped. */
+export const withNotes = (rows: Said[], notes: Said[]): Said[] => {
+  const known = new Set(rows.map(s => s.id))
+  const start = rows.find(s => s.at > 0)?.at ?? Infinity
+  const left = notes.filter(s => s.at >= start && !known.has(s.id))
+  const out: Said[] = []
+  for (const row of rows) {
+    while (left[0] && row.at > 0 && left[0].at < row.at) out.push(left.shift()!)
+    out.push(row)
+  }
+  return [...out, ...left]
 }
 
 /**

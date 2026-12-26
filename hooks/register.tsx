@@ -18,6 +18,8 @@ import {
   saidPage,
   saidRows,
   saidText,
+  saidWords,
+  withNotes,
   saidProbe,
   saidTime,
   CONSULT_TABLE_DUR_W,
@@ -663,13 +665,13 @@ async function seedSaid($: EngineInterface) {
     if (r.uuid && text) seeds.push({ id: r.uuid, at: 0, text, ...(isSitrepRow(rows, i) ? { isSitrep: true } : {}) })
   })
   if (seeds.length === 0) return
-  let times = new Map<string, number>()
+  let { times, notes } = parseSaidTimes('')
   const info = await $.session.info().catch(() => null)
   if (info?.transcriptPath) {
     for (const py of PYTHON_CANDIDATES) {
       const res = await $.process.run(saidProbe(py, info.transcriptPath), { timeoutMs: SAID_TIMEOUT_MS }).catch(() => null)
       if (res && res.exitCode === 0) {
-        times = parseSaidTimes(res.stdout)
+        ;({ times, notes } = parseSaidTimes(res.stdout))
         break
       }
     }
@@ -677,8 +679,8 @@ async function seedSaid($: EngineInterface) {
   await update($, said, x => {
     const old = normalizeSaid(x)
     const atOf = new Map(old.map(s => [s.id, s.at]))
-    const ids = new Set(seeds.map(s => s.id))
-    const filled = seeds.map(s => ({ ...s, at: atOf.get(s.id) || times.get(s.id) || 0 }))
+    const filled = withNotes(seeds.map(s => ({ ...s, at: atOf.get(s.id) || times.get(s.id) || 0 })), notes)
+    const ids = new Set(filled.map(s => s.id))
     // Rows from before a compaction are not in the engine's list any more; rows noted while this read ran are newer.
     const first = old.findIndex(s => ids.has(s.id))
     const before = first < 0 ? [] : old.slice(0, first)
@@ -1389,7 +1391,7 @@ export const register: Register = (on, options) => {
   // Only response rows carry them. A managed plugin may pass user plugins over on other doors.
   on('session.append', { door: 'response' }, async ($, e, next) => {
     if (!e.agentId && e.message.type === 'assistant') {
-      const words = (e.message.content as unknown as readonly { type: string; text?: string }[]).map(b => (b.type === 'text' ? (b.text ?? '') : '')).join('\n')
+      const words = saidWords(e.message.content as unknown as readonly { type: string; text?: string; thinking?: string }[])
       const text = cfg.panels.includes('messages') ? saidText(words) : ''
       if (text) {
         const at = await $.clock.now()

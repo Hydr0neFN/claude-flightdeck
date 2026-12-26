@@ -110,7 +110,7 @@ Flightdeck only watches. Every hook passes its event on unchanged: it never deni
 | every permission verdict | `tool.check` |
 | subagent spawns, their model requests and token usage, and their final answers | `agent.spawn`, `turn.step`, `turn.complete` |
 | your prompts' first 70 characters, for the log | `turn.start` |
-| the first two lines (up to 200 characters each) of each message the main loop writes, for the messages panel; only while that panel is shown | `session.append`, `$.session.messages()` |
+| the first two lines (up to 200 characters each) of each message the main loop writes, progress notes that the engine files as short `thinking` text included, for the messages panel; only while that panel is shown | `session.append`, `$.session.messages()` |
 | context, cost and rate-limit readings | `session.measure`, `$.session.usage()` |
 | the context breakdown `/context` shows (its categories, memory-file paths, MCP tools, agents and skills), estimated locally once per model; it keeps only the compaction window from it | `$.session.usage({ breakdown: 'summary' })` |
 | advisor tool calls in the assistant's responses (their content is encrypted) | `session.append` |

@@ -142,6 +142,8 @@ import {
   saidPage,
   saidRows,
   saidText,
+  saidWords,
+  withNotes,
   saidTime,
   consultLockNote,
   consultSummaryLine,
@@ -4754,8 +4756,10 @@ test('a message time is HH:MM today, with the date on another day, and dashes wh
   expect(saidTime(new Date(2026, 11, 25, 9, 5).getTime(), now)).toBe('09:05')
   expect(saidTime(new Date(2026, 11, 24, 9, 5).getTime(), now)).toBe('12/24 09:05')
   expect(saidTime(0, now)).toBe('--:--')
-  expect(parseSaidTimes('{"a": 5, "b": "x"}').get('a')).toBe(5)
-  expect(parseSaidTimes('not json').size).toBe(0)
+  const read = parseSaidTimes('{"a": 5, "b": "x", "n": [7, "**Found** it."]}')
+  expect(read.times.get('a')).toBe(5)
+  expect(read.notes).toEqual([{ id: 'n', at: 7, text: 'Found it.' }])
+  expect(parseSaidTimes('not json').times.size).toBe(0)
 })
 
 test('the messages panel lists what main said, folds, and says so when a jump is refused', MESSAGES_PANELS, async ($, on) => {
@@ -4989,4 +4993,22 @@ test('the messages leave the log its rows', { options: { panels: 'main,consult,l
   await ui.unmount()
   await check('full log')
   expect(failures).toEqual([])
+})
+
+test('a link shows its text, not its address', () => {
+  expect(saidText('[PR #28](https://github.com/a/b/pull/28) is open, see ![shot](x.png "t") and [1].')).toBe('PR #28 is open, see shot and [1].')
+})
+
+test('a progress note that the engine files as thinking is a message; empty or long reasoning is none', () => {
+  expect(saidWords([{ type: 'thinking', thinking: '' }])).toBe('')
+  expect(saidWords([{ type: 'thinking', thinking: 'CI passed, now the review.' }])).toBe('CI passed, now the review.')
+  expect(saidWords([{ type: 'thinking', thinking: 'why' }, { type: 'text', text: 'Done.' }]).trim()).toBe('Done.')
+  expect(saidWords([{ type: 'thinking', thinking: 'x'.repeat(601) }])).toBe('')
+})
+
+test('notes from the transcript go between the rows by time, none from before the first row', () => {
+  const row = (id: string, at: number) => ({ id, at, text: id })
+  const ids = (rows: { id: string }[]) => rows.map(s => s.id).join('')
+  expect(ids(withNotes([row('a', 10), row('b', 20)], [row('x', 5), row('y', 15), row('b', 20), row('z', 30)]))).toBe('aybz')
+  expect(ids(withNotes([row('a', 0)], [row('x', 5)]))).toBe('a')
 })
