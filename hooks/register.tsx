@@ -2194,9 +2194,33 @@ export const register: Register = (on, options) => {
     const fittedWork = fitWork(work, workBudget, workCols)
     const drawnWorkRows = workHas('work') && workBudget > 0 ? Math.min(workBudget, workRows(fittedWork, workCols)) : 0
 
+    // ---- log: whatever rows the other panels leave, 4 to 8
+    // The pane's header, the main card's fixed rows and the gap above the log are rows each; the work
+    // tree takes the rows it was given before the log is sized.
+    const used =
+      1 +
+      4 +
+      (hasFeedA && f ? Math.ceil(Math.min(f.gem.length, MAX_GEM) / 2) : 0) +
+      (meshTasks.length > 0 ? 1 + planFit.rows.length + (planFit.more > 0 ? 1 : 0) : hasFeedB && f && f.task ? 1 : 0) +
+      1 +
+      (showArchitect ? 6 : 0) +
+      (showConsult && cfg.panels.includes('consult') ? 15 : 0) +
+      6 +
+      (v.gateOpen ? 5 : 0) +
+      (cards.length > cfg.maxCards ? 3 + Math.min(6, cards.length) : 8) +
+      (expandedCard ? 8 : 0) +
+      (lp.length ? 1 : 0) +
+      drawnWorkRows +
+      3
+    // Beside the messages the log keeps to the rows that are left, so the pane stays within its height.
+    const logRoom = workHas('messages') ? Math.max(1, bodyRows - otherPanelRows() - drawnWorkRows - 4) : Infinity
+    const nLog = Math.min(logRoom, logRows(bodyRows, used))
+    const shownLines = (viewed ? lines.filter(l => l.agentId === viewed) : lines).slice(-nLog)
+    const drawnLogRows = workHas('log') ? 4 + Math.max(1, shownLines.length) : 0 // gap, border, title, lines
+
     // The messages fill the pane under the other panels, and give the rows back when a consult or more jobs need them.
     const legendSpare = workHas('consult') && cs?.run && !showLegend ? 1 : 0
-    const saidRoom = bodyRows - logReserve - (otherPanelRows() - saidMin) - drawnWorkRows + legendSpare
+    const saidRoom = bodyRows - drawnLogRows - (otherPanelRows() - saidMin) - drawnWorkRows + legendSpare
     const saidShown = saidPage(v.messagesAll ? messages : saidFill(messages, saidRoom), v.messagesPage ?? 0, saidRoom)
 
     const workClock = (key: string, since: number, endAt: number | null) => clock(key, since, endAt, C.dim, true)
@@ -2640,26 +2664,6 @@ export const register: Register = (on, options) => {
       )
     }
 
-    // ---- log: whatever rows the other panels leave, 4 to 8
-    // The pane's header, the main card's fixed rows and the gap above the log are rows each; the work
-    // tree takes the rows it was given before the log is sized.
-    const used =
-      1 +
-      4 +
-      (hasFeedA && f ? Math.ceil(Math.min(f.gem.length, MAX_GEM) / 2) : 0) +
-      (meshTasks.length > 0 ? 1 + planFit.rows.length + (planFit.more > 0 ? 1 : 0) : hasFeedB && f && f.task ? 1 : 0) +
-      1 +
-      (showArchitect ? 6 : 0) +
-      (showConsult && cfg.panels.includes('consult') ? 15 : 0) +
-      6 +
-      (v.gateOpen ? 5 : 0) +
-      (cards.length > cfg.maxCards ? 3 + Math.min(6, cards.length) : 8) +
-      (expandedCard ? 8 : 0) +
-      (lp.length ? 1 : 0) +
-      drawnWorkRows +
-      3
-    const nLog = logRows(bodyRows, used)
-    const shownLines = (viewed ? lines.filter(l => l.agentId === viewed) : lines).slice(-nLog)
     const colorOf = (l: LogLine) =>
       l.kind === 'error' ? C.warn : l.kind === 'consult' ? C.arch : l.who === 'main' ? C.main : l.who === 'gate' ? C.gate : l.who === 'you' ? C.text : C.agent
     // Below 40 columns a line keeps its minute, not its second, and a shorter name.
@@ -2699,13 +2703,13 @@ export const register: Register = (on, options) => {
                     <Box width={w} overflow="hidden">
                       <Box key={s.isSitrep ? `said-mark-${s.id}` : `said-lead-${s.id}`} width={2} flexShrink={0}>{s.isSitrep ? <Text color={C.main}>▪</Text> : null}</Box>
                       <Button key={`said-${s.id}`} plain onPress={jump}>
-                        <Text dimColor={!s.isSitrep}>{`${time}  ${first}`}</Text>
+                        <Text dimColor={!s.isSitrep} wrap="truncate">{`${time}  ${first}`}</Text>
                       </Button>
                     </Box>
                     <Box width={w} height={1} paddingLeft={indent} overflow="hidden">
                       {second ? (
                         <Button key={`said-more-${s.id}`} plain onPress={jump}>
-                          <Text dimColor={!s.isSitrep}>{second}</Text>
+                          <Text dimColor={!s.isSitrep} wrap="truncate">{second}</Text>
                         </Button>
                       ) : (
                         <Text> </Text>

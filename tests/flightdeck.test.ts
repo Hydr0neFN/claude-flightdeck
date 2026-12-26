@@ -4730,6 +4730,8 @@ test('a message row is cut by cells, so CJK text fits too', () => {
   expect(cutCells('abcdefg', 6)).toBe('abcde…')
   expect(cutCells('測試跑過了', 10)).toBe('測試跑過了')
   expect(cutCells('測試跑過了', 8)).toBe('測試跑…')
+  expect(cutCells('✅⭐❌', 6)).toBe('✅⭐❌')
+  expect(cutCells('✅⭐❌', 5)).toBe('✅⭐…')
 })
 
 test('messages keep one row per id up to the cap, and page newest first', () => {
@@ -4959,4 +4961,32 @@ test('other messages fill only the rows that the sitreps leave, in the order wri
   const list = ['a', 'B', 'c', 'D', 'e'].map((id, i) => ({ id, at: i, text: id, ...(id < 'a' ? { isSitrep: true } : {}) }))
   const ids = (rows: number) => saidFill(list, rows).map(s => s.id).join('')
   expect([3, 5, 7, 8, 9, 40].map(ids)).toEqual(['BD', 'BD', 'BDe', 'BDe', 'BcDe', 'aBcDe'])
+})
+
+test('the messages leave the log its rows', { options: { panels: 'main,consult,log,messages' } }, async ($, on) => {
+  const clock = engine(on)
+  await clock.advance(JOBS_NOW)
+  const failures: string[] = []
+  const check = async (what: string) => {
+    for (const cols of [40, 66, 140]) {
+      for (const rows of [20, 24, 30, 39, 60]) {
+        const props = { ...pane(cols).props, scroll: { offset: 0, bodyRows: rows } }
+        const ui = await $.ui.mount({ ...pane(cols), props, surface: 'terminal' })
+        const h = heightOf(await ui.drawn())
+        if (h > rows || h < rows - 1) failures.push(`${what} ${cols}x${rows}: ${h} rows`)
+        await ui.unmount()
+      }
+    }
+  }
+  for (let i = 1; i <= 60; i += 1) await writes($, `g${i}`, `Report ${i}. ${RESULT}`)
+  await check('empty log')
+  for (let i = 1; i <= 12; i += 1) {
+    await $.turn.start({ text: `prompt ${i}`, turnId: `L${i}` })
+    await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: `L${i}`, reason: 'answer' })
+  }
+  const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
+  expect(await ui.find({ text: /prompt 12/ })).toBeDefined()
+  await ui.unmount()
+  await check('full log')
+  expect(failures).toEqual([])
 })
