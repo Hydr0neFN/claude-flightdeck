@@ -189,6 +189,8 @@ export type View = {
   layout: Layout | null
   /** The messages panel is folded to its header row; absent = open. */
   messagesFolded?: boolean
+  /** The messages panel lists every message, not only the sitreps; absent = sitreps. */
+  messagesAll?: boolean
   /** Which page of the messages panel shows, 0 (or absent) = the newest. */
   messagesPage?: number
 }
@@ -201,6 +203,8 @@ export type Said = {
   at: number
   /** Its first line, without markdown marks. */
   text: string
+  /** It ended a turn and is long enough to be a report. */
+  isSitrep?: boolean
 }
 
 export type Roster = { architectTypes: string[] }
