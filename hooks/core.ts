@@ -1196,7 +1196,7 @@ export const cellWidth = (s: string) => [...s].length
 /** Messages kept for the panel; the oldest go first. */
 export const SAID_MAX = 400
 
-const isWide = (c: string) => /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u.test(c)
+const isWide = (c: string) => /[\p{Emoji_Presentation}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u.test(c)
 
 /** A line cut to `n` terminal cells, with CJK and emoji counted as two. */
 export const cutCells = (s: string, n: number) => {
@@ -1214,21 +1214,60 @@ export const cutCells = (s: string, n: number) => {
   return n < 1 ? '' : `${out.trimEnd()}…`
 }
 
-/** The first line of a reply that says something, without its markdown marks; '' when there is none. */
-export const saidLine = (text: string) => {
-  const lines = text.split('\n')
-  const work = lines.filter(l => !UPKEEP.test(l))
-  for (const raw of [...work, ...lines]) {
+/** The lines of a reply that say something, without their markdown marks, at most `max`. */
+const saidLines = (lines: string[], max: number): string[] => {
+  const out: string[] = []
+  for (const raw of lines) {
+    if (out.length >= max) break
     if (/^\s*(```|~~~)/.test(raw)) continue
     const one = raw
       .replace(/^\s*📌\s*/u, '')
       .replace(/^\s*(#{1,6}\s+|>\s*|[-*+]\s+)+/, '')
+      .replace(/!?\[([^\]]*)\]\([^)\s]*(?:\s+"[^"]*")?\)/g, '$1')
       .replace(/\*\*|`/g, '')
       .replace(/\s+/g, ' ')
       .trim()
-    if (/[\p{L}\p{N}]/u.test(one)) return [...one].slice(0, 200).join('')
+    if (/[\p{L}\p{N}]/u.test(one)) out.push([...one].slice(0, 200).join(''))
   }
-  return ''
+  return out
+}
+
+const NOTE_MAX = 600
+
+/**
+ * What a transcript row says to the person. Claude Code files a progress note written before a tool call as a `thinking`
+ * block with text, and draws it as a message; the model's own reasoning has an empty one. A long block is a reasoning
+ * summary (an opt-in setting), so it is no note.
+ */
+export const saidWords = (content: readonly { type: string; text?: string; thinking?: string }[]) => {
+  const words = content.map(b => (b.type === 'text' ? (b.text ?? '') : '')).join('\n')
+  if (words.trim()) return words
+  return content.map(b => (b.type === 'thinking' && (b.thinking ?? '').length <= NOTE_MAX ? (b.thinking ?? '') : '')).join('\n').trim()
+}
+
+/** A reply as the messages panel keeps it: its first two lines that say something, upkeep lines only when there is nothing else; '' when there are none. */
+export const saidText = (text: string) => {
+  const lines = text.split('\n')
+  const work = saidLines(lines.filter(l => !UPKEEP.test(l)), 2)
+  return (work.length > 0 ? work : saidLines(lines, 2)).join('\n')
+}
+
+/** A kept reply in two rows of `n` cells: a long first line runs on in the second row, after a short one comes the reply's next line. */
+export const saidRows = (text: string, n: number): [string, string] => {
+  const [first = '', next = ''] = text.split('\n')
+  if (cutCells(first, n) === first) return [first, cutCells(next, n)]
+  const chars = [...first]
+  let end = 0
+  for (let used = 0; end < chars.length; end += 1) {
+    used += isWide(chars[end] ?? '') ? 2 : 1
+    if (used > n) break
+  }
+  // Break at a space when one is near the end of the row; CJK text breaks anywhere.
+  if (chars[end] !== ' ') {
+    const space = chars.lastIndexOf(' ', end - 1)
+    if (space > end * 0.7) end = space
+  }
+  return [chars.slice(0, end).join('').trimEnd(), cutCells(chars.slice(end).join('').trim(), n)]
 }
 
 /** A line about the session's own upkeep (a handoff path, a compact notice, a wording fix), not about the work. */
@@ -1292,15 +1331,28 @@ export const saidTime = (at: number, now: number) => {
     : `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${hm}`
 }
 
-/** The messages panel's page, newest first: a fixed few rows, so the panels around it keep theirs. */
-export const saidPage = (list: Said[], page: number, bodyRows: number) => {
-  const size = bodyRows >= 50 ? 10 : bodyRows >= 34 ? 6 : 4
-  const pages = Math.max(1, Math.ceil(list.length / size))
-  const at = Math.min(Math.max(0, page), pages - 1)
-  return { rows: [...list].reverse().slice(at * size, (at + 1) * size), page: at, pages }
+/** The sitreps, and the newest other messages in the rows that the sitreps leave in a panel of `rows` rows, in the order written. */
+export const saidFill = (list: Said[], rows: number): Said[] => {
+  const spare = Math.floor((rows - 1) / 2) - list.filter(s => s.isSitrep).length
+  const others = spare > 0 ? new Set(list.filter(s => !s.isSitrep).slice(-spare).map(s => s.id)) : new Set<string>()
+  return list.filter(s => s.isSitrep || others.has(s.id))
 }
 
-/** Prints `{uuid: ms}` for the assistant rows in the last 16 MB of a transcript file. */
+/** The rows the messages panel keeps when the panels around it need the pane: its header, two messages of two rows, the page line. */
+export const saidMinRows = (count: number) => 1 + 2 * Math.min(2, count) + (count > 2 ? 1 : 0)
+
+/** The messages panel's page, newest first, in a panel of `rows` rows: a header, two rows a message and, when there are more, the page line. */
+export const saidPage = (list: Said[], page: number, rows: number) => {
+  const room = Math.max(rows, saidMinRows(list.length)) - 1
+  const size = Math.max(1, Math.floor((list.length * 2 <= room ? room : room - 1) / 2))
+  const pages = Math.max(1, Math.ceil(list.length / size))
+  const at = Math.min(Math.max(0, page), pages - 1)
+  const shown = [...list].reverse().slice(at * size, (at + 1) * size)
+  // Empty rows above the page line, so it stays on the panel's last row on every page.
+  return { rows: shown, page: at, pages, gap: pages > 1 ? Math.max(0, room - 1 - shown.length * 2) : 0 }
+}
+
+/** Prints `{uuid: ms}` for the assistant rows in the last 16 MB of a transcript file, `{uuid: [ms, note]}` for a progress note. */
 export const SAID_PY = String.raw`import json, os, sys
 from datetime import datetime
 out = {}
@@ -1308,12 +1360,18 @@ try:
   with open(sys.argv[1], "rb") as f:
     f.seek(max(0, os.fstat(f.fileno()).st_size - 16000000))
     for line in f:
-      if b'"assistant"' not in line or b'"text"' not in line:
+      if b'"assistant"' not in line or (b'"text"' not in line and b'"thinking"' not in line):
         continue
       try:
         r = json.loads(line)
-        if r.get("type") == "assistant":
-          out[r["uuid"]] = int(datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp() * 1000)
+        if r.get("type") == "assistant" and not r.get("isSidechain"):
+          at = int(datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp() * 1000)
+          blocks = r["message"]["content"]
+          note = "\n".join(b.get("thinking") or "" for b in blocks if b.get("type") == "thinking").strip()
+          if any(b.get("type") == "text" for b in blocks):
+            out[r["uuid"]] = at
+          elif note and len(note) <= ${NOTE_MAX}:
+            out[r["uuid"]] = [at, note]
       except Exception:
         pass
 except OSError:
@@ -1322,14 +1380,36 @@ print(json.dumps(dict(list(out.items())[-2000:])))`
 
 export const saidProbe = (python: readonly string[], transcript: string): string[] => [...python, '-c', SAID_PY, transcript]
 
-/** `saidProbe` stdout as times by row id; empty when it is not JSON. */
-export const parseSaidTimes = (stdout: string): Map<string, number> => {
+/** `saidProbe` stdout as times by row id, and the progress notes in the order written; empty when it is not JSON. */
+export const parseSaidTimes = (stdout: string): { times: Map<string, number>; notes: Said[] } => {
+  const times = new Map<string, number>()
+  const notes: Said[] = []
   try {
     const raw: unknown = JSON.parse(stdout)
-    return new Map(Object.entries(isObject(raw) ? raw : {}).filter((x): x is [string, number] => typeof x[1] === 'number'))
+    for (const [id, x] of Object.entries(isObject(raw) ? raw : {})) {
+      if (typeof x === 'number') times.set(id, x)
+      else if (Array.isArray(x) && typeof x[0] === 'number' && typeof x[1] === 'string') {
+        const text = saidText(x[1])
+        if (text) notes.push({ id, at: x[0], text, ...(isTagged(x[1]) ? { isSitrep: true } : {}) })
+      }
+    }
   } catch {
-    return new Map()
+    // Not JSON: no times and no notes.
   }
+  return { times, notes }
+}
+
+/** The rows with the progress notes put in by time: none from before the first row, which a compaction or a clear dropped. */
+export const withNotes = (rows: Said[], notes: Said[]): Said[] => {
+  const known = new Set(rows.map(s => s.id))
+  const start = rows.find(s => s.at > 0)?.at ?? Infinity
+  const left = notes.filter(s => s.at >= start && !known.has(s.id))
+  const out: Said[] = []
+  for (const row of rows) {
+    while (left[0] && row.at > 0 && left[0].at < row.at) out.push(left.shift()!)
+    out.push(row)
+  }
+  return [...out, ...left]
 }
 
 /**
