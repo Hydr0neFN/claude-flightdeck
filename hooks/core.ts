@@ -1214,11 +1214,11 @@ export const cutCells = (s: string, n: number) => {
   return n < 1 ? '' : `${out.trimEnd()}…`
 }
 
-/** The first line of a reply that says something, without its markdown marks; '' when there is none. */
-export const saidLine = (text: string) => {
-  const lines = text.split('\n')
-  const work = lines.filter(l => !UPKEEP.test(l))
-  for (const raw of [...work, ...lines]) {
+/** The lines of a reply that say something, without their markdown marks, at most `max`. */
+const saidLines = (lines: string[], max: number): string[] => {
+  const out: string[] = []
+  for (const raw of lines) {
+    if (out.length >= max) break
     if (/^\s*(```|~~~)/.test(raw)) continue
     const one = raw
       .replace(/^\s*📌\s*/u, '')
@@ -1226,9 +1226,34 @@ export const saidLine = (text: string) => {
       .replace(/\*\*|`/g, '')
       .replace(/\s+/g, ' ')
       .trim()
-    if (/[\p{L}\p{N}]/u.test(one)) return [...one].slice(0, 200).join('')
+    if (/[\p{L}\p{N}]/u.test(one)) out.push([...one].slice(0, 200).join(''))
   }
-  return ''
+  return out
+}
+
+/** A reply as the messages panel keeps it: its first two lines that say something, upkeep lines only when there is nothing else; '' when there are none. */
+export const saidText = (text: string) => {
+  const lines = text.split('\n')
+  const work = saidLines(lines.filter(l => !UPKEEP.test(l)), 2)
+  return (work.length > 0 ? work : saidLines(lines, 2)).join('\n')
+}
+
+/** A kept reply in two rows of `n` cells: a long first line runs on in the second row, after a short one comes the reply's next line. */
+export const saidRows = (text: string, n: number): [string, string] => {
+  const [first = '', next = ''] = text.split('\n')
+  if (cutCells(first, n) === first) return [first, cutCells(next, n)]
+  const chars = [...first]
+  let end = 0
+  for (let used = 0; end < chars.length; end += 1) {
+    used += isWide(chars[end] ?? '') ? 2 : 1
+    if (used > n) break
+  }
+  // Break at a space when one is near the end of the row; CJK text breaks anywhere.
+  if (chars[end] !== ' ') {
+    const space = chars.lastIndexOf(' ', end - 1)
+    if (space > end * 0.7) end = space
+  }
+  return [chars.slice(0, end).join('').trimEnd(), cutCells(chars.slice(end).join('').trim(), n)]
 }
 
 /** A line about the session's own upkeep (a handoff path, a compact notice, a wording fix), not about the work. */
@@ -1292,12 +1317,25 @@ export const saidTime = (at: number, now: number) => {
     : `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${hm}`
 }
 
-/** The messages panel's page, newest first: a fixed few rows, so the panels around it keep theirs. */
-export const saidPage = (list: Said[], page: number, bodyRows: number) => {
-  const size = bodyRows >= 50 ? 10 : bodyRows >= 34 ? 6 : 4
+/** The sitreps, and the newest other messages in the rows that the sitreps leave in a panel of `rows` rows, in the order written. */
+export const saidFill = (list: Said[], rows: number): Said[] => {
+  const spare = Math.floor((rows - 1) / 2) - list.filter(s => s.isSitrep).length
+  const others = spare > 0 ? new Set(list.filter(s => !s.isSitrep).slice(-spare).map(s => s.id)) : new Set<string>()
+  return list.filter(s => s.isSitrep || others.has(s.id))
+}
+
+/** The rows the messages panel keeps when the panels around it need the pane: its header, two messages of two rows, the page line. */
+export const saidMinRows = (count: number) => 1 + 2 * Math.min(2, count) + (count > 2 ? 1 : 0)
+
+/** The messages panel's page, newest first, in a panel of `rows` rows: a header, two rows a message and, when there are more, the page line. */
+export const saidPage = (list: Said[], page: number, rows: number) => {
+  const room = Math.max(rows, saidMinRows(list.length)) - 1
+  const size = Math.max(1, Math.floor((list.length * 2 <= room ? room : room - 1) / 2))
   const pages = Math.max(1, Math.ceil(list.length / size))
   const at = Math.min(Math.max(0, page), pages - 1)
-  return { rows: [...list].reverse().slice(at * size, (at + 1) * size), page: at, pages }
+  const shown = [...list].reverse().slice(at * size, (at + 1) * size)
+  // Empty rows above the page line, so it stays on the panel's last row on every page.
+  return { rows: shown, page: at, pages, gap: pages > 1 ? Math.max(0, room - 1 - shown.length * 2) : 0 }
 }
 
 /** Prints `{uuid: ms}` for the assistant rows in the last 16 MB of a transcript file. */

@@ -137,8 +137,11 @@ import {
   markSitrep,
   cutCells,
   parseSaidTimes,
-  saidLine,
+  saidFill,
+  saidMinRows,
   saidPage,
+  saidRows,
+  saidText,
   saidTime,
   consultLockNote,
   consultSummaryLine,
@@ -1429,7 +1432,7 @@ const heightOf = (n: unknown): number => {
   if (typeof n === 'string' || typeof n === 'number') return 1
   if (!isDrawn(n)) return 0
   const p = n.props ?? {}
-  if (n.type !== 'Box') return 1
+  if (n.type !== 'Box') return n.type === 'Client' && typeof p.height === 'number' ? p.height : 1
   const kids = (n.children ?? []).filter(c => c !== null && c !== undefined && c !== false && c !== '')
   const isColumn = p.flexDirection === 'column' || p.flexDirection === 'column-reverse'
   const inner = isColumn ? kids.reduce((a: number, k) => a + heightOf(k), 0) : Math.max(0, ...kids.map(heightOf))
@@ -4717,9 +4720,9 @@ const writes = ($: Parameters<TestBody>[0], uuid: string, text: string, agentId?
   } as never)
 
 test('a message row is the first line that says something, without markdown marks', () => {
-  expect(saidLine('\n## **Done**: `npm test` passes\nmore')).toBe('Done: npm test passes')
-  expect(saidLine('```\n---\n- 測試跑過了')).toBe('測試跑過了')
-  expect(saidLine(' \n---\n')).toBe('')
+  expect(saidText('\n## **Done**: `npm test` passes\nmore')).toBe('Done: npm test passes\nmore')
+  expect(saidText('```\n---\n- 測試跑過了')).toBe('測試跑過了')
+  expect(saidText(' \n---\n')).toBe('')
 })
 
 test('a message row is cut by cells, so CJK text fits too', () => {
@@ -4735,10 +4738,13 @@ test('messages keep one row per id up to the cap, and page newest first', () => 
   for (let i = 0; i < SAID_MAX + 5; i += 1) list = addSaid(list, { id: `m${i}`, at: i, text: `t${i}` })
   expect(list.length).toBe(SAID_MAX)
   const p = saidPage(list, 0, 70)
-  expect(p.rows.length).toBe(10)
+  expect(p.rows.length).toBe(34)
   expect(p.rows[0]?.id).toBe(`m${SAID_MAX + 4}`)
   expect(saidPage(list, 9999, 70).page).toBe(p.pages - 1)
-  expect(saidPage(list, 0, 20).rows.length).toBe(4)
+  expect(saidPage(list, 0, 20).rows.length).toBe(9)
+  expect(saidPage(list, 0, 0).rows.length).toBe(2)
+  expect(saidPage(list.slice(0, 3), 0, 7)).toMatchObject({ pages: 1 })
+  expect([0, 1, 2, 3].map(saidMinRows)).toEqual([1, 3, 5, 6])
 })
 
 test('a message time is HH:MM today, with the date on another day, and dashes when unknown', () => {
@@ -4763,9 +4769,9 @@ test('the messages panel lists what main said, folds, and says so when a jump is
   await writes($, 'u2', '第二個回覆')
   await writes($, 'u3', 'from a subagent', 'agent-1')
   const ui = await $.ui.mount({ ...pane(40), surface: 'terminal' })
-  // No turn has ended, so there is no sitrep yet; the switch lists everything.
+  // No turn has ended, so there is no sitrep yet; other messages fill the free rows.
   expect(await ui.find({ text: /sitreps · 0/ })).toBeDefined()
-  expect(await ui.find({ text: /First answer/ })).toBeUndefined()
+  expect(await ui.find({ text: /First answer/ })).toBeDefined()
   await ui.press({ key: 'messages-all' })
   expect(await ui.find({ text: /messages · 2 · last \d\d:\d\d/ })).toBeDefined()
   expect(await ui.find({ text: /\d\d:\d\d {2}First answer/ })).toBeDefined()
@@ -4781,10 +4787,19 @@ test('the messages panel lists what main said, folds, and says so when a jump is
   await ui.unmount()
 })
 
+test('a message takes two rows: a long line runs on, a short one is followed by the next line', () => {
+  expect(saidRows('Merged.\nAll tests pass.', 20)).toEqual(['Merged.', 'All tests pass.'])
+  expect(saidRows('Merged.', 20)).toEqual(['Merged.', ''])
+  expect(saidRows('the review of the plugin has passed', 20)).toEqual(['the review of the', 'plugin has passed'])
+  expect(saidRows('測試跑過了沒有問題可以合併進去了喔', 10)).toEqual(['測試跑過了', '沒有問題…'])
+  expect(saidRows('測試跑過了沒', 11)).toEqual(['測試跑過了', '沒'])
+})
+
 test('older messages are a page away', MESSAGES_PANELS, async ($, on) => {
   engine(on)
   for (let i = 1; i <= 12; i += 1) await writes($, `p${i}`, `answer number ${i}.`)
-  const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
+  const props = { ...pane(66).props, scroll: { offset: 0, bodyRows: 24 } }
+  const ui = await $.ui.mount({ ...pane(66), props, surface: 'terminal' })
   await ui.press({ key: 'messages-all' })
   expect(await ui.find({ text: /number 12\./ })).toBeDefined()
   expect(await ui.find({ text: /number 2\./ })).toBeUndefined()
@@ -4804,8 +4819,8 @@ test('a report has 200 cells of text; a wait note, an ack and upkeep lines are n
   expect(isReport('Still waiting for the review.\n\nI go on when it is back.')).toBe(false)
   expect(isReport('HANDOFF: /work/.handoffs/' + 'x'.repeat(300))).toBe(false)
   expect(isReport('')).toBe(false)
-  expect(saidLine('HANDOFF: /work/h.md\n\nPR 7 is merged.')).toBe('PR 7 is merged.')
-  expect(saidLine('HANDOFF: /work/h.md')).toBe('HANDOFF: /work/h.md')
+  expect(saidText('HANDOFF: /work/h.md\n\nPR 7 is merged.')).toBe('PR 7 is merged.')
+  expect(saidText('HANDOFF: /work/h.md')).toBe('HANDOFF: /work/h.md')
 })
 
 test('the turn end marks its last message, never one from an earlier turn', () => {
@@ -4844,7 +4859,10 @@ test('a finished turn puts its report in the sitreps, without the notes before i
   const ui = await $.ui.mount({ ...pane(40), surface: 'terminal' })
   expect(await ui.find({ text: /sitreps · 1 · last/ })).toBeDefined()
   expect(await ui.find({ text: /PR 7 is merged/ })).toBeDefined()
-  expect(await ui.find({ text: /Reading the code|Starting the review|Waiting for/ })).toBeUndefined()
+  // Only the report has the mark; the other messages fill the free rows.
+  const marksOf = async () => JSON.stringify(await ui.drawn()).match(/said-mark-[\w-]+/g)
+  expect(await marksOf()).toEqual(['said-mark-T1-end'])
+  expect(await ui.find({ text: /Waiting for the review/ })).toBeDefined()
   expect(spillsOf(await ui.drawn(), 40)).toEqual([])
   await ui.press({ key: 'messages-all' })
   expect(await ui.find({ text: /messages · 4/ })).toBeDefined()
@@ -4863,7 +4881,82 @@ test('a pin at the start lists a short message, also in the middle of a turn', M
   const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
   expect(await ui.find({ text: /sitreps · 1 · last/ })).toBeDefined()
   expect(await ui.find({ text: /\d\d:\d\d {2}The backup fails since September/ })).toBeDefined()
-  expect(await ui.find({ text: /Reading the code|I go on/ })).toBeUndefined()
+  expect(JSON.stringify(await ui.drawn()).match(/said-mark-[\w-]+/g)).toEqual(['said-mark-p-pin'])
   await ui.unmount()
   expect(isSitrepRow([{ role: 'assistant', text: '📌 Found it.', toolUses: [{}] }], 0)).toBe(true)
+})
+
+test('the messages fill the pane to its last row, alone and beside a consult', { timeoutMs: 60_000, options: { panels: 'main,work,consult,architect,loops,messages' } }, async ($, on) => {
+  let run: unknown = null
+  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify({ run, locks: {} }), stderr: '' } }) as never)
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('ui.open', () => ({ value: { isPlaced: true as const } }))
+  const clock = engine(on)
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await clock.advance(100_000)
+  for (let i = 1; i <= 60; i += 1) await writes($, `f${i}`, `測試第 ${i} 則 ${'這是一段很長的回覆 with words '.repeat(5)}`)
+  const failures: string[] = []
+  const shown: Record<string, number> = {}
+  let isAll = false
+  const check = async (what: string, least: number) => {
+    for (const cols of [40, 66, 100, 140]) {
+      for (const rows of [least, 39, 40, 45, 60]) {
+        const props = { ...pane(cols).props, scroll: { offset: 0, bodyRows: rows } }
+        const ui = await $.ui.mount({ ...pane(cols), props, surface: 'terminal' })
+        if (!isAll) await ui.press({ key: 'messages-all' })
+        isAll = true
+        const drawn = await ui.drawn()
+        const h = heightOf(drawn)
+        if (h !== rows) failures.push(`${what} ${cols}x${rows}: ${h} rows`)
+        for (const s of spillsOf(drawn, cols)) failures.push(`${what} ${cols}x${rows}: ${s}`)
+        shown[`${what} ${cols}x${rows}`] = JSON.stringify(drawn).split('"said-row-').length - 1
+        await ui.unmount()
+      }
+    }
+  }
+  await check('alone', 20)
+  const eng = (name: string, state: string) => ({ name, state, startedAt: 90_000, endedAt: 99_000, ...(state === 'failed' ? { reason: 'no response headers within ~300 s' } : {}) })
+  run = {
+    id: 'r', kind: 'consult', round: 1, rounds: 1, question: 'nim-parallel', startedAt: 90_000, endedAt: 100_000, summary: '2/6 answered', stale: false,
+    engines: [eng('nim-a', 'failed'), eng('nim-b', 'failed'), eng('nim-c', 'failed'), eng('nim-d', 'ok'), eng('nim-e', 'ok'), eng('nim-f', 'failed')],
+  }
+  await clock.advance(15_000)
+  await Promise.resolve()
+  const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
+  expect(await ui.find({ text: /CONSULT/ })).toBeDefined()
+  await ui.unmount()
+  await check('consult', 36)
+  expect(failures).toEqual([])
+  expect((shown['alone 66x39'] ?? 0) > (shown['consult 66x39'] ?? 0)).toBe(true)
+  expect((shown['consult 66x39'] ?? 0) >= 2).toBe(true)
+})
+
+test('the messages shrink beside a full work tree and still end on the last row', { options: { panels: 'main,work,messages' } }, async ($, on) => {
+  const clock = await workSession($, on)
+  await clock.advance(11_000)
+  for (let i = 1; i <= 60; i += 1) await writes($, `w${i}`, `Report ${i}. ${RESULT}`)
+  const failures: string[] = []
+  let isAll = false
+  for (const cols of [40, 66, 100]) {
+    for (const rows of [24, 39, 45, 60]) {
+      const props = { ...pane(cols).props, scroll: { offset: 0, bodyRows: rows } }
+      const ui = await $.ui.mount({ ...pane(cols), props, surface: 'terminal' })
+      if (!isAll) await ui.press({ key: 'messages-all' })
+      isAll = true
+      const drawn = await ui.drawn()
+      if (heightOf(drawn) !== rows) failures.push(`${cols}x${rows}: ${heightOf(drawn)} rows`)
+      for (const s of spillsOf(drawn, cols)) failures.push(`${cols}x${rows}: ${s}`)
+      expect(await ui.find({ text: /running 3 · waiting 3/ })).toBeDefined()
+      expect(await ui.find({ text: /Report 60\./ })).toBeDefined()
+      await ui.unmount()
+    }
+  }
+  expect(failures).toEqual([])
+})
+
+test('other messages fill only the rows that the sitreps leave, in the order written', () => {
+  const list = ['a', 'B', 'c', 'D', 'e'].map((id, i) => ({ id, at: i, text: id, ...(id < 'a' ? { isSitrep: true } : {}) }))
+  const ids = (rows: number) => saidFill(list, rows).map(s => s.id).join('')
+  expect([3, 5, 7, 8, 9, 40].map(ids)).toEqual(['BD', 'BD', 'BDe', 'BDe', 'BcDe', 'aBcDe'])
 })

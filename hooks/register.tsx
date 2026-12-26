@@ -13,8 +13,11 @@ import {
   cutCells,
   normalizeSaid,
   parseSaidTimes,
-  saidLine,
+  saidFill,
+  saidMinRows,
   saidPage,
+  saidRows,
+  saidText,
   saidProbe,
   saidTime,
   CONSULT_TABLE_DUR_W,
@@ -656,7 +659,7 @@ async function seedSaid($: EngineInterface) {
   if (!Array.isArray(rows)) return
   const seeds: Said[] = []
   rows.forEach((r, i) => {
-    const text = r.role === 'assistant' ? saidLine(r.text) : ''
+    const text = r.role === 'assistant' ? saidText(r.text) : ''
     if (r.uuid && text) seeds.push({ id: r.uuid, at: 0, text, ...(isSitrepRow(rows, i) ? { isSitrep: true } : {}) })
   })
   if (seeds.length === 0) return
@@ -1387,7 +1390,7 @@ export const register: Register = (on, options) => {
   on('session.append', { door: 'response' }, async ($, e, next) => {
     if (!e.agentId && e.message.type === 'assistant') {
       const words = (e.message.content as unknown as readonly { type: string; text?: string }[]).map(b => (b.type === 'text' ? (b.text ?? '') : '')).join('\n')
-      const text = cfg.panels.includes('messages') ? saidLine(words) : ''
+      const text = cfg.panels.includes('messages') ? saidText(words) : ''
       if (text) {
         const at = await $.clock.now()
         await update($, said, x => addSaid(normalizeSaid(x), { id: e.uuid, at, text, ...(isTagged(words) ? { isSitrep: true } : {}) }))
@@ -1726,6 +1729,7 @@ export const register: Register = (on, options) => {
     }
     const isDoingTask = (status: string) => status === 'doing' || status === 'running'
     const doingTask = meshTasks.find(x => isDoingTask(x.status))
+    const hasWindows = u.limits.length > 0 || u.costUsd !== null || (hasFeedA && f !== null && f.dsCny !== null)
     const mainPanel = (w: number) => {
       const inner = w - 4
       const frame = (key: string, children: RenderChildren) => (
@@ -1768,7 +1772,7 @@ export const register: Register = (on, options) => {
           ]),
         ),
       )
-      if (u.limits.length > 0 || u.costUsd !== null || (hasFeedA && f && f.dsCny !== null)) {
+      if (hasWindows) {
         rows.push(
           frame(
             'main-windows',
@@ -2136,7 +2140,9 @@ export const register: Register = (on, options) => {
     // ---- work: one live tree of who is doing what (rules 3-6). Every row is recomputed from the
     // pane size on each render: nothing about the layout is cached.
     const workHas = (p: Panel) => panels.includes(p)
-    const saidShown = saidPage(v.messagesAll ? messages : messages.filter(s => s.isSitrep), v.messagesPage ?? 0, bodyRows)
+    const saidList = v.messagesAll ? messages : messages.filter(s => s.isSitrep)
+    // What the messages panel keeps in any case. It also takes every row the other panels leave (saidShown below).
+    const saidMin = !workHas('messages') ? 0 : v.messagesFolded ? 1 : saidMinRows(saidList.length)
     const workRailRows = panels.reduce((n, p, i) => {
       const prev = panels[i - 1]
       if (i === 0 || p === 'agents' || prev === 'agents' || p === 'consult' || prev === 'consult' || p === 'log' || p === 'loops' || prev === 'loops' || p === 'messages' || prev === 'messages') return n
@@ -2146,7 +2152,7 @@ export const register: Register = (on, options) => {
     const otherPanelRows = (): number => {
       let n = 1 // the pane's header
       if (workHas('main')) {
-        n += 2 + 1 + 1 // border, ctx/effort, windows/spend
+        n += 2 + 1 + (hasWindows ? 1 : 0) // border, ctx/effort, windows/spend
         if (hasFeedA && f) n += Math.ceil(Math.min(f.gem.length, MAX_GEM) / 2)
         if (meshTasks.length > 0) n += 1 + planFit.rows.length + (planFit.more > 0 ? 1 : 0)
         else if (hasFeedB && f && f.task) n += 1
@@ -2162,7 +2168,7 @@ export const register: Register = (on, options) => {
         if (expandedCard) n += 12
       }
       if (workHas('loops')) n += 1
-      if (workHas('messages')) n += v.messagesFolded ? 1 : 1 + saidShown.rows.length + (saidShown.pages > 1 ? 1 : 0)
+      n += saidMin
       if (workHas('receipt')) {
         const jobN = r ? turnJobs(jobsNow, issuedNow, r.since, r.since + r.durationMs).length : 0
         const panelN = r ? turnConsults(cs?.run ?? null, r.since, r.since + r.durationMs).length : 0
@@ -2173,8 +2179,7 @@ export const register: Register = (on, options) => {
       if (workHas('consult') && run) {
         const narrow = W < 40
         const tableRows = !narrow && consultUsesTable(run) ? consultListLayout(run, Math.max(12, W - 4), now).rows.length : 0
-        const isDebateRun = run.round >= 2 || run.kind === 'round2'
-        n += 2 + 1 + (narrow ? run.engines.length : tableRows > 0 ? tableRows : (run.engines.length <= 6 ? 11 : 13) + 1 + (isDebateRun ? 1 : 0))
+        n += 2 + 1 + (narrow ? run.engines.length : tableRows > 0 ? tableRows : buildConsultGrid(run, Math.max(12, W - 4), C, now).height)
         if (questionLine(run.question, W - 4)) n += 1
         n += 1 // the glyph legend, dropped when the box has under 3 spare rows
         if (!narrow) n += Math.min(3, run.engines.filter(e => e.state === 'failed' && e.reason).length)
@@ -2183,10 +2188,16 @@ export const register: Register = (on, options) => {
       return n + workRailRows
     }
     const logReserve = workHas('log') ? 8 : 0
+    const showLegend = bodyRows - otherPanelRows() >= 3
     const workBudget = Math.max(0, bodyRows - otherPanelRows() - logReserve)
     const workCols = isWide ? colW : W
     const fittedWork = fitWork(work, workBudget, workCols)
     const drawnWorkRows = workHas('work') && workBudget > 0 ? Math.min(workBudget, workRows(fittedWork, workCols)) : 0
+
+    // The messages fill the pane under the other panels, and give the rows back when a consult or more jobs need them.
+    const legendSpare = workHas('consult') && cs?.run && !showLegend ? 1 : 0
+    const saidRoom = bodyRows - logReserve - (otherPanelRows() - saidMin) - drawnWorkRows + legendSpare
+    const saidShown = saidPage(v.messagesAll ? messages : saidFill(messages, saidRoom), v.messagesPage ?? 0, saidRoom)
 
     const workClock = (key: string, since: number, endAt: number | null) => clock(key, since, endAt, C.dim, true)
     const agoText = (endAt: number) => `${Math.max(0, Math.round((now - endAt) / 1000))}s ago`
@@ -2532,7 +2543,6 @@ export const register: Register = (on, options) => {
       const reasons = run.engines.filter(eng => eng.state === 'failed' && eng.reason).slice(0, 3)
       const summary = run.endedAt !== null ? consultSummaryLine(run, innerW) : ''
       const question = questionLine(run.question, innerW)
-      const showLegend = bodyRows - otherPanelRows() >= 3
       return (
         <Box flexDirection="column" borderStyle="round" borderColor={run.stale ? C.amber : C.agent} borderDimColor={run.endedAt !== null} paddingX={1} width={w}>
           <Box justifyContent="space-between">
@@ -2658,10 +2668,9 @@ export const register: Register = (on, options) => {
     const messagesPanel = (w: number) => {
       const isFolded = v.messagesFolded === true
       const isAll = v.messagesAll === true
-      const listed = isAll ? messages : messages.filter(s => s.isSitrep)
-      const last = listed[listed.length - 1]
+      const last = saidList[saidList.length - 1]
       const other = isAll ? 'sitreps' : 'all'
-      const head = `${isFolded ? '▸' : '▾'} ${isAll ? 'messages' : 'sitreps'} · ${listed.length}${last ? ` · last ${saidTime(last.at, now)}` : ''}`
+      const head = `${isFolded ? '▸' : '▾'} ${isAll ? 'messages' : 'sitreps'} · ${saidList.length}${last ? ` · last ${saidTime(last.at, now)}` : ''}`
       return (
         <Box flexDirection="column" width={w}>
           <Box width={w} columnGap={2} overflow="hidden">
@@ -2680,13 +2689,33 @@ export const register: Register = (on, options) => {
           </Box>
           {isFolded
             ? null
-            : saidShown.rows.map(s => (
-                <Box key={`said-row-${s.id}`} width={w} paddingLeft={2} overflow="hidden">
-                  <Button key={`said-${s.id}`} plain label={cutCells(`${saidTime(s.at, now)}  ${s.text}`, w - 2)} onPress={() => jumpTo($, s.id, viewed !== null)} />
-                </Box>
-              ))}
+            : saidShown.rows.map(s => {
+                const time = saidTime(s.at, now)
+                const indent = 2 + time.length + 2
+                const [first, second] = saidRows(s.text, Math.max(8, w - indent))
+                const jump = () => jumpTo($, s.id, viewed !== null)
+                return (
+                  <Box key={`said-row-${s.id}`} flexDirection="column" width={w}>
+                    <Box width={w} overflow="hidden">
+                      <Box key={s.isSitrep ? `said-mark-${s.id}` : `said-lead-${s.id}`} width={2} flexShrink={0}>{s.isSitrep ? <Text color={C.main}>▪</Text> : null}</Box>
+                      <Button key={`said-${s.id}`} plain onPress={jump}>
+                        <Text dimColor={!s.isSitrep}>{`${time}  ${first}`}</Text>
+                      </Button>
+                    </Box>
+                    <Box width={w} height={1} paddingLeft={indent} overflow="hidden">
+                      {second ? (
+                        <Button key={`said-more-${s.id}`} plain onPress={jump}>
+                          <Text dimColor={!s.isSitrep}>{second}</Text>
+                        </Button>
+                      ) : (
+                        <Text> </Text>
+                      )}
+                    </Box>
+                  </Box>
+                )
+              })}
           {!isFolded && saidShown.pages > 1 ? (
-            <Box width={w} paddingLeft={2} columnGap={2} overflow="hidden">
+            <Box width={w} paddingLeft={2} marginTop={saidShown.gap} columnGap={2} overflow="hidden">
               {saidShown.page > 0 ? <Button key="messages-newer" plain label="‹ newer" onPress={turnPage(saidShown.page - 1)} /> : null}
               <Text color={C.faint}>{`${saidShown.page + 1}/${saidShown.pages}`}</Text>
               {saidShown.page < saidShown.pages - 1 ? <Button key="messages-older" plain label="older ›" onPress={turnPage(saidShown.page + 1)} /> : null}
