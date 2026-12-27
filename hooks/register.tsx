@@ -900,9 +900,9 @@ export const register: Register = (on, options) => {
   let stopCacheTimer: (() => void) | undefined
   const liveLock: LiveLock = { inFlight: false, stopped: false, last: '', at: 0, file: '' }
   let stopLiveTimer: (() => void) | undefined
-  // After resetAll the polls must write again even when a probe prints what it printed before the reset.
   // Main's last response, when it made no tool call: a further request in the same turn (a Stop hook asked for one) leaves it a turn's end too.
   let lastAnswer: { text: string; at: number } | null = null
+  // After resetAll the polls must write again even when a probe prints what it printed before the reset.
   const forget = () => {
     lastAnswer = null
     callLoop.clear()

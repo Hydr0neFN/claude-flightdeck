@@ -1217,10 +1217,10 @@ export const cutCells = (s: string, n: number) => {
 /** A code span, or a link with its label and its address. */
 const INLINE = /(`+)(.+?)\1|!?\[([^\]]*)\]\(([^)\s]*)(?:\s+"[^"]*")?\)/g
 
-/** A link as its label. Code keeps its brackets, and so does a call like `a[key](event)` outside a code span: an address has a dot, a slash, a colon or a hash. */
+/** A link as its label. Code keeps its brackets, and so does a call like `a[key](e.target)` outside a code span: an address has a slash, a colon, a hash or a file ending. */
 const inlineText = (all: string, _ticks: string | undefined, code: string | undefined, label: string | undefined, address: string | undefined, at: number, line: string) => {
   if (code !== undefined) return code
-  const isCall = !all.startsWith('!') && /[\w\])]/.test(line[at - 1] ?? '') && !/[./:#]/.test(address ?? '')
+  const isCall = !all.startsWith('!') && /[\w\])]/.test(line[at - 1] ?? '') && !/[/:#]|\.(md|txt|html?|pdf|png|jpe?g|svg|json|[jt]sx?|py)$/i.test(address ?? '')
   return isCall ? all : (label ?? '')
 }
 
@@ -1366,13 +1366,15 @@ export const saidPage = (list: Said[], page: number, rows: number) => {
  * Prints `{uuid: ms}` for the assistant rows in the last 16 MB of a transcript file, `{uuid: [ms, note]}` for a progress
  * note. Under `ended`: the rows whose response ended there, with no tool call. The second argument is the newest row ids of the conversation, newest
  * first: from the first one the file has, the parent links give the rows that are still in the conversation. `chained`
- * says that they were found; the notes are then only those, without the ones that a rewind or a compaction dropped.
+ * says that they were found; the notes are then only those, without the ones that a rewind or a compaction dropped. A
+ * compaction starts a new chain and names the rows it kept: those are linked under it.
  */
 export const SAID_PY = String.raw`import json, os, sys
 from datetime import datetime
 out = {}
 ended = []
 parents = {}
+kept = {}
 try:
   with open(sys.argv[1], "rb") as f:
     f.seek(max(0, os.fstat(f.fileno()).st_size - 16000000))
@@ -1383,6 +1385,12 @@ try:
         r = json.loads(line)
         if r.get("uuid"):
           parents[r["uuid"]] = r.get("parentUuid")
+        if r.get("subtype") == "compact_boundary":
+          above = r["uuid"]
+          kept[above] = ((r.get("compactMetadata") or {}).get("preservedMessages") or {}).get("allUuids") or []
+          for x in kept[r["uuid"]]:
+            parents[x] = above
+            above = x
         if r.get("type") == "assistant" and not r.get("isSidechain"):
           at = int(datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp() * 1000)
           blocks = r["message"]["content"]
@@ -1401,6 +1409,7 @@ chain = set()
 row = next((x for x in (sys.argv[2] if len(sys.argv) > 2 else "").split(",") if x in parents), None)
 while row and row not in chain:
   chain.add(row)
+  chain.update(x for x in kept.get(row, []) if x not in chain)
   row = parents.get(row)
 if chain:
   out = {k: v for k, v in out.items() if k in chain or not isinstance(v, list)}

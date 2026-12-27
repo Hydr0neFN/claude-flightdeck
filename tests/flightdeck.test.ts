@@ -4998,6 +4998,7 @@ test('the messages leave the log its rows', { options: { panels: 'main,consult,l
 test('a link shows its text, not its address', () => {
   expect(saidText('[PR #28](https://github.com/a/b/pull/28) is open, see ![shot](x.png "t") and [1].')).toBe('PR #28 is open, see shot and [1].')
   expect(saidText('The page calls `a[key](event)`, then b[0](x) and [`core.ts`](hooks/core.ts).')).toBe('The page calls a[key](event), then b[0](x) and core.ts.')
+  expect(saidText('Use a[key](e.target), not the old[doc](README.md).')).toBe('Use a[key](e.target), not the olddoc.')
   expect(saidText('請看[說明](docs/a.md)和 [README](README).')).toBe('請看說明和 README.')
 })
 
