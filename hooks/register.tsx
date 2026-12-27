@@ -7,6 +7,7 @@ import {
   SAID_MAX,
   addSaid,
   capSaid,
+  isReport,
   isSitrepRow,
   isTagged,
   markSitrep,
@@ -659,19 +660,21 @@ const SAID_TIMEOUT_MS = 5_000
 async function seedSaid($: EngineInterface) {
   const rows = await $.session.messages({ last: 4096 }).catch(() => [])
   if (!Array.isArray(rows)) return
-  const seeds: Said[] = []
+  const seeds: (Said & { isReport: boolean })[] = []
   rows.forEach((r, i) => {
     const text = r.role === 'assistant' ? saidText(r.text) : ''
-    if (r.uuid && text) seeds.push({ id: r.uuid, at: 0, text, ...(isSitrepRow(rows, i) ? { isSitrep: true } : {}) })
+    if (r.uuid && text) seeds.push({ id: r.uuid, at: 0, text, isReport: isReport(r.text), ...(isSitrepRow(rows, i) ? { isSitrep: true } : {}) })
   })
-  if (seeds.length === 0) return
-  let { times, notes } = parseSaidTimes('')
+  // The conversation may hold only progress notes so far: they are in the transcript file alone.
+  const newest = rows.flatMap(r => (r.uuid ? [r.uuid] : [])).slice(-20).reverse()
+  if (newest.length === 0) return
+  let { times, notes, ended, isChained } = parseSaidTimes('')
   const info = await $.session.info().catch(() => null)
   if (info?.transcriptPath) {
     for (const py of PYTHON_CANDIDATES) {
-      const res = await $.process.run(saidProbe(py, info.transcriptPath), { timeoutMs: SAID_TIMEOUT_MS }).catch(() => null)
+      const res = await $.process.run(saidProbe(py, info.transcriptPath, newest), { timeoutMs: SAID_TIMEOUT_MS }).catch(() => null)
       if (res && res.exitCode === 0) {
-        ;({ times, notes } = parseSaidTimes(res.stdout))
+        ;({ times, notes, ended, isChained } = parseSaidTimes(res.stdout))
         break
       }
     }
@@ -679,7 +682,12 @@ async function seedSaid($: EngineInterface) {
   await update($, said, x => {
     const old = normalizeSaid(x)
     const atOf = new Map(old.map(s => [s.id, s.at]))
-    const filled = withNotes(seeds.map(s => ({ ...s, at: atOf.get(s.id) || times.get(s.id) || 0 })), notes)
+    const filled = withNotes(
+      // A report that a Stop hook answered has main's next reply after it, not a prompt: the file says that it ended its response.
+      seeds.map(({ isReport: isLong, ...s }) => ({ ...s, at: atOf.get(s.id) || times.get(s.id) || 0, ...(isLong && ended.has(s.id) ? { isSitrep: true } : {}) })),
+      notes,
+      isChained,
+    )
     const ids = new Set(filled.map(s => s.id))
     // Rows from before a compaction are not in the engine's list any more; rows noted while this read ran are newer.
     const first = old.findIndex(s => ids.has(s.id))
@@ -893,7 +901,10 @@ export const register: Register = (on, options) => {
   const liveLock: LiveLock = { inFlight: false, stopped: false, last: '', at: 0, file: '' }
   let stopLiveTimer: (() => void) | undefined
   // After resetAll the polls must write again even when a probe prints what it printed before the reset.
+  // Main's last response, when it made no tool call: a further request in the same turn (a Stop hook asked for one) leaves it a turn's end too.
+  let lastAnswer: { text: string; at: number } | null = null
   const forget = () => {
+    lastAnswer = null
     callLoop.clear()
     briefs.clear()
     jobsLock.lastJobs = ''
@@ -1167,6 +1178,9 @@ export const register: Register = (on, options) => {
   on('turn.step', async function* ($, e, next) {
     // The main loop's model is known when its request starts; a long first request shouldn't read "—".
     if (!e.agentId) {
+      const before = lastAnswer
+      lastAnswer = null
+      if (before && cfg.panels.includes('messages')) await update($, said, x => markSitrep(normalizeSaid(x), before.text, before.at))
       let isNewModel = false
       await update($, main, m => {
         const x = normalize(DEFAULT_MAIN, m)
@@ -1201,6 +1215,7 @@ export const register: Register = (on, options) => {
         yield c
       }
       const result = await s.result
+      if (result.stopReason === 'end_turn' && result.toolUses.length === 0) lastAnswer = { text: result.answer, at: sentAt }
       const speed = result.usage ? stepSpeed(sentAt, firstAt) : null
       if (speed) await update($, main, m => ({ ...normalize(DEFAULT_MAIN, m), speed }))
       if (result.usage) {
@@ -1472,6 +1487,7 @@ export const register: Register = (on, options) => {
     const id = e.agentId
     const now = await $.clock.now()
     if (!id) {
+      lastAnswer = null
       const [t, cards, cost, probed, issuedNow, cs] = await Promise.all([getTurn($), getCards($), costNow($), getJobs($), getIssued($), getConsult($)])
       const r = receiptOf(t, {
         durationMs: e.durationMs,
@@ -2145,38 +2161,44 @@ export const register: Register = (on, options) => {
     const saidList = v.messagesAll ? messages : messages.filter(s => s.isSitrep)
     // What the messages panel keeps in any case. It also takes every row the other panels leave (saidShown below).
     const saidMin = !workHas('messages') ? 0 : v.messagesFolded ? 1 : saidMinRows(saidList.length)
-    const workRailRows = panels.reduce((n, p, i) => {
-      const prev = panels[i - 1]
+    const LEFT = panels.filter(p => p === 'main' || p === 'work' || p === 'architect' || p === 'gate')
+    const RIGHT = panels.filter(p => p === 'agents' || p === 'loops' || p === 'receipt')
+    const railRows = (ps: Panel[]) => ps.reduce((n, p, i) => {
+      const prev = ps[i - 1]
       if (i === 0 || p === 'agents' || prev === 'agents' || p === 'consult' || prev === 'consult' || p === 'log' || p === 'loops' || prev === 'loops' || p === 'messages' || prev === 'messages') return n
       return n + 1
     }, 0)
-    // The rows every other shown panel needs; the tree gets what is left of the pane's body.
-    const otherPanelRows = (): number => {
-      let n = 1 // the pane's header
+    // The rows every other shown panel needs; the tree gets what is left of the pane's body. In the wide layout the
+    // panels of `right` stand beside those of `left`, so only the taller column counts.
+    const panelRows = () => {
+      let n = 0
       if (workHas('main')) {
         n += 2 + 1 + (hasWindows ? 1 : 0) // border, ctx/effort, windows/spend
         if (hasFeedA && f) n += Math.ceil(Math.min(f.gem.length, MAX_GEM) / 2)
         if (meshTasks.length > 0) n += 1 + planFit.rows.length + (planFit.more > 0 ? 1 : 0)
         else if (hasFeedB && f && f.task) n += 1
       }
-      if (workHas('architect')) n += 2 + 1 + 1 + 1 + (cfg.moments ? (W < 70 ? 2 : 1) : 0) + (a.lastAdvice ? 1 : 0)
+      if (workHas('architect')) n += 2 + 1 + 1 + 1 + (cfg.moments ? (colW < 63 ? 2 : 1) : 0) + (a.lastAdvice ? 1 : 0)
       if (workHas('gate')) {
-        n += 2 + 1 + 1 + 1 + (W >= 44 ? 1 : 2)
+        n += 2 + 1 + 1 + 1 + (colW >= 44 ? 1 : 2)
         if (v.gateOpen) n += Math.min(5, g.recent.filter(c => c.bucket === v.gateOpen).length)
       }
+      const left = n
+      n = 0
       if (workHas('agents')) {
-        const fit = Math.max(1, Math.min(cfg.maxCards, Math.floor((W + 1) / 21)))
+        const fit = Math.max(1, Math.min(cfg.maxCards, Math.floor((colW + 1) / 21)))
         n += cards.length === 0 ? 2 : cards.length > fit ? 1 + (cards.length > 6 ? 1 : 0) + Math.min(6, cards.length) : 10
         if (expandedCard) n += 12
       }
       if (workHas('loops')) n += 1
-      n += saidMin
       if (workHas('receipt')) {
         const jobN = r ? turnJobs(jobsNow, issuedNow, r.since, r.since + r.durationMs).length : 0
         const panelN = r ? turnConsults(cs?.run ?? null, r.since, r.since + r.durationMs).length : 0
-        n += 2 + (m.isRunning || !r ? 1 : 1 + (W >= 40 ? Math.min(4, jobN) + (jobN > 4 ? 1 : 0) + Math.min(2, panelN) : 0))
+        n += 2 + (m.isRunning || !r ? 1 : 1 + (colW >= 40 ? Math.min(4, jobN) + (jobN > 4 ? 1 : 0) + Math.min(2, panelN) : 0))
         if (t.isReviewing) n += 1
       }
+      const right = n
+      n = 1 + saidMin // the pane's header, the messages
       const run = cs?.run
       if (workHas('consult') && run) {
         const narrow = W < 40
@@ -2187,10 +2209,15 @@ export const register: Register = (on, options) => {
         if (!narrow) n += Math.min(3, run.engines.filter(e => e.state === 'failed' && e.reason).length)
         if (run.endedAt !== null) n += 1
       }
-      return n + workRailRows
+      return { left, right, full: n }
     }
+    const beside = panelRows()
+    /** The rows of every panel but the log, with `tree` rows of work. */
+    const rowsWith = (tree: number) =>
+      beside.full + (isWide ? Math.max(beside.left + railRows(LEFT) + tree, beside.right + railRows(RIGHT)) : beside.left + beside.right + railRows(panels) + tree)
+    const otherPanelRows = () => (isWide ? beside.full + beside.left + railRows(LEFT) : rowsWith(0))
     const logReserve = workHas('log') ? 8 : 0
-    const showLegend = bodyRows - otherPanelRows() >= 3
+    const showLegend = bodyRows - rowsWith(0) >= 3
     const workBudget = Math.max(0, bodyRows - otherPanelRows() - logReserve)
     const workCols = isWide ? colW : W
     const fittedWork = fitWork(work, workBudget, workCols)
@@ -2215,14 +2242,14 @@ export const register: Register = (on, options) => {
       drawnWorkRows +
       3
     // Beside the messages the log keeps to the rows that are left, so the pane stays within its height.
-    const logRoom = workHas('messages') ? Math.max(1, bodyRows - otherPanelRows() - drawnWorkRows - 4) : Infinity
+    const logRoom = workHas('messages') ? Math.max(1, bodyRows - rowsWith(drawnWorkRows) - 4) : Infinity
     const nLog = Math.min(logRoom, logRows(bodyRows, used))
     const shownLines = (viewed ? lines.filter(l => l.agentId === viewed) : lines).slice(-nLog)
     const drawnLogRows = workHas('log') ? 4 + Math.max(1, shownLines.length) : 0 // gap, border, title, lines
 
     // The messages fill the pane under the other panels, and give the rows back when a consult or more jobs need them.
     const legendSpare = workHas('consult') && cs?.run && !showLegend ? 1 : 0
-    const saidRoom = bodyRows - drawnLogRows - (otherPanelRows() - saidMin) - drawnWorkRows + legendSpare
+    const saidRoom = bodyRows - drawnLogRows - (rowsWith(drawnWorkRows) - saidMin) + legendSpare
     const saidShown = saidPage(v.messagesAll ? messages : saidFill(messages, saidRoom), v.messagesPage ?? 0, saidRoom)
 
     const workClock = (key: string, since: number, endAt: number | null) => clock(key, since, endAt, C.dim, true)
@@ -3028,8 +3055,8 @@ export const register: Register = (on, options) => {
     const body = isWide ? (
       <Box flexDirection="column">
         <Box columnGap={2}>
-          {column(panels.filter(p => p === 'main' || p === 'work' || p === 'architect' || p === 'gate'), colW)}
-          {column(panels.filter(p => p === 'agents' || p === 'loops' || p === 'receipt'), colW)}
+          {column(LEFT, colW)}
+          {column(RIGHT, colW)}
         </Box>
         {panels.includes('consult') ? consultPanel(W) : null}
         {panels.includes('messages') ? messagesPanel(W) : null}
