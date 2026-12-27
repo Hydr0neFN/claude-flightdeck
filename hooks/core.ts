@@ -1214,6 +1214,16 @@ export const cutCells = (s: string, n: number) => {
   return n < 1 ? '' : `${out.trimEnd()}…`
 }
 
+/** A code span, or a link with its label and its address. */
+const INLINE = /(`+)(.+?)\1|!?\[([^\]]*)\]\(([^)\s]*)(?:\s+"[^"]*")?\)/g
+
+/** A link as its label. Code keeps its brackets, and so does a call like `a[key](e.target)` outside a code span: an address has a slash, a colon, a hash or a file ending. */
+const inlineText = (all: string, _ticks: string | undefined, code: string | undefined, label: string | undefined, address: string | undefined, at: number, line: string) => {
+  if (code !== undefined) return code
+  const isCall = !all.startsWith('!') && /[\w\])]/.test(line[at - 1] ?? '') && !/[/:#]|\.(md|txt|html?|pdf|png|jpe?g|svg|json|[jt]sx?|py)$/i.test(address ?? '')
+  return isCall ? all : (label ?? '')
+}
+
 /** The lines of a reply that say something, without their markdown marks, at most `max`. */
 const saidLines = (lines: string[], max: number): string[] => {
   const out: string[] = []
@@ -1223,7 +1233,7 @@ const saidLines = (lines: string[], max: number): string[] => {
     const one = raw
       .replace(/^\s*📌\s*/u, '')
       .replace(/^\s*(#{1,6}\s+|>\s*|[-*+]\s+)+/, '')
-      .replace(/!?\[([^\]]*)\]\([^)\s]*(?:\s+"[^"]*")?\)/g, '$1')
+      .replace(INLINE, inlineText)
       .replace(/\*\*|`/g, '')
       .replace(/\s+/g, ' ')
       .trim()
@@ -1352,40 +1362,73 @@ export const saidPage = (list: Said[], page: number, rows: number) => {
   return { rows: shown, page: at, pages, gap: pages > 1 ? Math.max(0, room - 1 - shown.length * 2) : 0 }
 }
 
-/** Prints `{uuid: ms}` for the assistant rows in the last 16 MB of a transcript file, `{uuid: [ms, note]}` for a progress note. */
+/**
+ * Prints `{uuid: ms}` for the assistant rows in the last 16 MB of a transcript file, `{uuid: [ms, note]}` for a progress
+ * note. Under `ended`: the rows whose response ended there, with no tool call. The second argument is the newest row ids of the conversation, newest
+ * first: from the first one the file has, the parent links give the rows that are still in the conversation. `chained`
+ * says that they were found; the notes are then only those, without the ones that a rewind or a compaction dropped. A
+ * compaction starts a new chain and names the rows it kept: those are linked under it.
+ */
 export const SAID_PY = String.raw`import json, os, sys
 from datetime import datetime
 out = {}
+ended = []
+parents = {}
+kept = {}
 try:
   with open(sys.argv[1], "rb") as f:
     f.seek(max(0, os.fstat(f.fileno()).st_size - 16000000))
     for line in f:
-      if b'"assistant"' not in line or (b'"text"' not in line and b'"thinking"' not in line):
+      if b'"parentUuid"' not in line:
         continue
       try:
         r = json.loads(line)
+        if r.get("uuid"):
+          parents[r["uuid"]] = r.get("parentUuid")
+        if r.get("subtype") == "compact_boundary":
+          above = r["uuid"]
+          kept[above] = ((r.get("compactMetadata") or {}).get("preservedMessages") or {}).get("allUuids") or []
+          for x in kept[r["uuid"]]:
+            parents[x] = above
+            above = x
         if r.get("type") == "assistant" and not r.get("isSidechain"):
           at = int(datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp() * 1000)
           blocks = r["message"]["content"]
           note = "\n".join(b.get("thinking") or "" for b in blocks if b.get("type") == "thinking").strip()
           if any(b.get("type") == "text" for b in blocks):
             out[r["uuid"]] = at
+            if r["message"].get("stop_reason") == "end_turn":
+              ended.append(r["uuid"])
           elif note and len(note) <= ${NOTE_MAX}:
             out[r["uuid"]] = [at, note]
       except Exception:
         pass
 except OSError:
   pass
-print(json.dumps(dict(list(out.items())[-2000:])))`
+chain = set()
+row = next((x for x in (sys.argv[2] if len(sys.argv) > 2 else "").split(",") if x in parents), None)
+while row and row not in chain:
+  chain.add(row)
+  chain.update(x for x in kept.get(row, []) if x not in chain)
+  row = parents.get(row)
+if chain:
+  out = {k: v for k, v in out.items() if k in chain or not isinstance(v, list)}
+print(json.dumps({**dict(list(out.items())[-2000:]), "chained": bool(chain), "ended": {"rows": ended[-2000:]}}))`
 
-export const saidProbe = (python: readonly string[], transcript: string): string[] => [...python, '-c', SAID_PY, transcript]
+export const saidProbe = (python: readonly string[], transcript: string, newest: readonly string[] = []): string[] => [...python, '-c', SAID_PY, transcript, newest.join(',')]
 
-/** `saidProbe` stdout as times by row id, and the progress notes in the order written; empty when it is not JSON. */
-export const parseSaidTimes = (stdout: string): { times: Map<string, number>; notes: Said[] } => {
+/** `saidProbe` stdout as times by row id, the progress notes in the order written, and the rows that ended a response; empty when it is not JSON. */
+export const parseSaidTimes = (stdout: string): { times: Map<string, number>; notes: Said[]; ended: Set<string>; isChained: boolean } => {
   const times = new Map<string, number>()
   const notes: Said[] = []
+  const ended = new Set<string>()
+  let isChained = false
   try {
     const raw: unknown = JSON.parse(stdout)
+    if (isObject(raw)) {
+      isChained = raw.chained === true
+      if (isObject(raw.ended)) for (const id of listOf<unknown>(raw.ended.rows)) if (typeof id === 'string') ended.add(id)
+    }
     for (const [id, x] of Object.entries(isObject(raw) ? raw : {})) {
       if (typeof x === 'number') times.set(id, x)
       else if (Array.isArray(x) && typeof x[0] === 'number' && typeof x[1] === 'string') {
@@ -1396,13 +1439,16 @@ export const parseSaidTimes = (stdout: string): { times: Map<string, number>; no
   } catch {
     // Not JSON: no times and no notes.
   }
-  return { times, notes }
+  return { times, notes, ended, isChained }
 }
 
-/** The rows with the progress notes put in by time: none from before the first row, which a compaction or a clear dropped. */
-export const withNotes = (rows: Said[], notes: Said[]): Said[] => {
+/**
+ * The rows with the progress notes put in by time. Notes read along the conversation's parent links (`isChained`) all
+ * belong to it; without the links, none from before the first row, which a compaction or a clear may have dropped.
+ */
+export const withNotes = (rows: Said[], notes: Said[], isChained = false): Said[] => {
   const known = new Set(rows.map(s => s.id))
-  const start = rows.find(s => s.at > 0)?.at ?? Infinity
+  const start = isChained ? 0 : (rows.find(s => s.at > 0)?.at ?? Infinity)
   const left = notes.filter(s => s.at >= start && !known.has(s.id))
   const out: Said[] = []
   for (const row of rows) {

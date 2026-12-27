@@ -4997,6 +4997,9 @@ test('the messages leave the log its rows', { options: { panels: 'main,consult,l
 
 test('a link shows its text, not its address', () => {
   expect(saidText('[PR #28](https://github.com/a/b/pull/28) is open, see ![shot](x.png "t") and [1].')).toBe('PR #28 is open, see shot and [1].')
+  expect(saidText('The page calls `a[key](event)`, then b[0](x) and [`core.ts`](hooks/core.ts).')).toBe('The page calls a[key](event), then b[0](x) and core.ts.')
+  expect(saidText('Use a[key](e.target), not the old[doc](README.md).')).toBe('Use a[key](e.target), not the olddoc.')
+  expect(saidText('請看[說明](docs/a.md)和 [README](README).')).toBe('請看說明和 README.')
 })
 
 test('a progress note that the engine files as thinking is a message; empty or long reasoning is none', () => {
@@ -5011,4 +5014,66 @@ test('notes from the transcript go between the rows by time, none from before th
   const ids = (rows: { id: string }[]) => rows.map(s => s.id).join('')
   expect(ids(withNotes([row('a', 10), row('b', 20)], [row('x', 5), row('y', 15), row('b', 20), row('z', 30)]))).toBe('aybz')
   expect(ids(withNotes([row('a', 0)], [row('x', 5)]))).toBe('a')
+  // Read along the parent links, every note belongs to the conversation, also with no text reply yet.
+  expect(ids(withNotes([row('a', 10)], [row('x', 5), row('y', 15)], true))).toBe('xay')
+  expect(ids(withNotes([], [row('x', 5)], true))).toBe('x')
+  const read = parseSaidTimes('{"a": 5, "chained": true, "ended": {"rows": ["a", 3]}}')
+  expect([read.isChained, [...read.ended], [...read.times.keys()]]).toEqual([true, ['a'], ['a']])
+})
+
+test('a report that a Stop hook answered stays a sitrep beside the last reply of the turn', MESSAGES_PANELS, async ($, on) => {
+  const clock = engine(on)
+  await clock.advance(JOBS_NOW)
+  let answer = ''
+  let tools: unknown[] = []
+  on('turn.step', async function* (_$, e) {
+    return { turnId: e.turnId, index: e.index, answer, toolUses: tools, stopReason: tools.length > 0 ? 'tool_use' : 'end_turn', usage: null } as never
+  })
+  await $.turn.start({ text: 'go', turnId: 'H1' })
+  const step = async (index: number, id: string, text: string, uses: unknown[] = []) => {
+    answer = text
+    tools = uses
+    const s = $.turn.step({ turnId: 'H1', index, model: 'claude-opus-5-5', messageCount: 1 })
+    for await (const _ of s) void _
+    await s.result
+    await clock.advance(1_000)
+    await writes($, id, text)
+  }
+  await step(0, 'h-mid', 'Reading. ' + RESULT, [{ id: 't', name: 'Read', input: {} }])
+  await step(1, 'h-report', 'PR 7 is merged. ' + RESULT)
+  await step(2, 'h-fix', 'I fixed the wording.')
+  await $.turn.complete({ answer, durationMs: 3_000, isAborted: false, turnId: 'H1', reason: 'answer' })
+  const ui = await $.ui.mount({ ...pane(66), surface: 'terminal' })
+  expect(JSON.stringify(await ui.drawn()).match(/said-mark-[\w-]+/g)).toEqual(['said-mark-h-report'])
+  await ui.unmount()
+})
+
+test('in the wide layout the messages fill the rows under the taller column', { options: { panels: 'main,work,architect,gate,agents,loops,receipt,messages' } }, async ($, on) => {
+  await busySession($, on)
+  for (let i = 1; i <= 60; i += 1) await writes($, `v${i}`, `Report ${i}. ${RESULT}`)
+  const failures: string[] = []
+  let isAll = false
+  for (const cols of [110, 120, 140, 180]) {
+    for (const rows of [45, 60, 75]) {
+      const props = { ...pane(cols).props, scroll: { offset: 0, bodyRows: rows } }
+      const ui = await $.ui.mount({ ...pane(cols), props, surface: 'terminal' })
+      if (!isAll) await ui.press({ key: 'messages-all' })
+      isAll = true
+      // The architect's moments (59 cells) wrap to a second row in a narrow column, which heightOf does not see.
+      const h = heightOf(await ui.drawn()) + (Math.floor((cols - 2) / 2) - 4 < 59 ? 1 : 0)
+      if (h !== rows) failures.push(`${cols}x${rows}: ${h} rows`)
+      await ui.unmount()
+    }
+  }
+  expect(failures).toEqual([])
+})
+
+test('in the wide layout a taller right column sets the rows of the messages', { options: { panels: 'main,agents,receipt,messages' } }, async ($, on) => {
+  await busySession($, on)
+  for (let i = 1; i <= 60; i += 1) await writes($, `v${i}`, `Report ${i}. ${RESULT}`)
+  const props = { ...pane(140).props, scroll: { offset: 0, bodyRows: 50 } }
+  const ui = await $.ui.mount({ ...pane(140), props, surface: 'terminal' })
+  await ui.press({ key: 'messages-all' })
+  expect(heightOf(await ui.drawn())).toBe(50)
+  await ui.unmount()
 })
